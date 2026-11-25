@@ -43,7 +43,7 @@
 
 最终配置重放的 404 点电流逐点一致。两级积分细化的电流 RMS 变化约为 0.0072 / 0.00027 µA，限流标记不变；SET 附近间隙的最大变化约为 0.091 / 0.0021 nm，说明电流稳定不等于亚原子几何已被唯一确定。验证为 40 项测试通过，Ruff 静态与格式检查通过。
 
-完整设计见 [DC_CALIBRATION.md](DC_CALIBRATION.md)，重新拟合配方见 [configs/dc_cycle1_balanced.json](configs/dc_cycle1_balanced.json)。候选结果在 `outputs/dc/cycle1_balanced/`，按现有 `.gitignore` 规则保留为本地生成结果；重放使用该目录的 `config_used.json`，完整分阶段重新拟合可能到达不同局部候选。后续应以独立初态、低扰动 I–V、温度约束及更密集 SET 数据检验几何与场闭合假设。
+完整设计见 [DC_CALIBRATION.md](DC_CALIBRATION.md)，重新拟合配方见 [configs/dc_cycle1_balanced.json](configs/dc_cycle1_balanced.json)。候选结果在 `output/dc/cycle1_balanced/`，按现有 `.gitignore` 规则保留为本地生成结果；重放使用该目录的 `config_used.json`，完整分阶段重新拟合可能到达不同局部候选。后续应以独立初态、低扰动 I–V、温度约束及更密集 SET 数据检验几何与场闭合假设。
 
 ## 2026-10-26：500 ns HiRes 重测数据重拟合
 
@@ -53,11 +53,11 @@
 
 本次仅在现有物理方程内校准，包括初始间隙、hopping/release 能垒和场系数、hopping 电压尺度等已有参数；没有新增针对脉宽的物理状态。优化积分节点为 1 ns，全部 25000 个实测电流点均参与残差，最终预测保留完整采样节点。固定参数将积分网格由 2 ns 收紧至 0.5 ns 后，预测电流 RMS 变化为 0.018 µA（拟合 RMSE 的 0.042%），这是数值收敛检查，不代表参数唯一可辨识。
 
-结果、配置和对比图位于 `outputs/pulse/500ns_hires/`。新增的 1/2/5/10/20/100/200 ns 原始文件本轮保持未转换、未拟合。
+结果、配置和对比图位于 `output/pulse/500ns_hires/`。新增的 1/2/5/10/20/100/200 ns 原始文件本轮保持未转换、未拟合。
 
 ## 2026-10-27：新增七组 HiRes 脉宽拟合
 
-按 500 ns 的数据审计和 READ → RESET → SET 优先级，逐组整理、独立拟合 1/2/5/10/20/100/200 ns 数据。每组保留自己的参数、配置、完整采样预测、对比图和指标报告，存放在 `outputs/pulse/<width>ns_hires/`。最终参数不在脉宽间共享；其余数据只用 500 ns 参数作为暖启动参考。初始 100 µS 软约束沿用 500 ns 的确认条件，其他脉宽未另有独立初态电导测量。
+按 500 ns 的数据审计和 READ → RESET → SET 优先级，逐组整理、独立拟合 1/2/5/10/20/100/200 ns 数据。每组保留自己的参数、配置、完整采样预测、对比图和指标报告，存放在 `output/pulse/<width>ns_hires/`。最终参数不在脉宽间共享；其余数据只用 500 ns 参数作为暖启动参考。初始 100 µS 软约束沿用 500 ns 的确认条件，其他脉宽未另有独立初态电导测量。
 
 优化时把 READ 平台均值相对误差的权重提高 10 倍，窄 SET/RESET 高电压边沿节点及 READ 窗口稀疏节点加入积分网格。RESET 阶段仅在 READ 两个平台均值误差不超过 5%、且 RESET 误差相较 READ 阶段候选不恶化超过 10% 时保留；SET 阶段还需保持 READ 门槛，并使 RESET 与 SET 误差各自不恶化超过 1%。因此个别组会明确回退到 READ 阶段候选。
 
@@ -91,11 +91,11 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 重拟合后初始间隙为 `0.661 nm`，+0.2 V 初始电导约 `99.999 µS`，SET / hopping / 释放能垒分别为 `2.032 / 1.271 / 1.400 eV`，hopping 电压尺度为 `0.339 V`，主要边界堆积已解除。有效热阻约 `3.17e5 K/W`、热时间约 `31.76 ns`，电流通道响应约 `13.78 ns`；这些仍是条件校准值，不能从单条波形认定独立本征参数。有效电容约 `0.226 fF`、传导温度系数约 `4.14e-7 eV` 仍接近零，且 SET 振铃和 RESET 峰值仍有残差。
 
-新结果独立保存在 `outputs/pulse/100ns_refit/100ns_hires/`，初轮 100 ns 与 200 ns 输出保持原样。固定参数由 1 ns 网格细化至 0.5 ns 后，预测电流 RMS 变化约 `0.000667 µA`；原始数据与 SHA256 审计保持一致。
+新结果独立保存在 `output/pulse/100ns_refit/100ns_hires/`，初轮 100 ns 与 200 ns 输出保持原样。固定参数由 1 ns 网格细化至 0.5 ns 后，预测电流 RMS 变化约 `0.000667 µA`；原始数据与 SHA256 审计保持一致。
 
 ## 2026-10-27：以已验收 100 ns / 500 ns 为两端 debug 200 ns
 
-用户已确认 100 ns 与 500 ns 通过验收；有效参考分别为 `outputs/pulse/100ns_refit/100ns_hires/` 和 `outputs/pulse/500ns_hires/`。200 ns 新候选独立存于 `outputs/pulse/200ns_refit/200ns_hires/`，保留配置、参数、预测、对比图和报告；原 200 ns 输出未覆盖，两个已验收参考文件的 SHA256 核对一致。
+用户已确认 100 ns 与 500 ns 通过验收；有效参考分别为 `output/pulse/100ns_refit/100ns_hires/` 和 `output/pulse/500ns_hires/`。200 ns 新候选独立存于 `output/pulse/200ns_refit/200ns_hires/`，保留配置、参数、预测、对比图和报告；原 200 ns 输出未覆盖，两个已验收参考文件的 SHA256 核对一致。
 
 旧 200 ns 参数几乎停留在 500 ns 起点附近，室温有效电导率约 `3.15e5 S/m` 导致 LRS READ 高估约 21.76%。受控替换表明，仅降低电导率虽能修正 LRS，却会削弱 RESET 自热，使 HRS 严重偏高，因此需要联合校准传导、热反馈及复合过程。两端参数直接用于 200 ns 时，100 ns 侧 READ 误差约 +3.2%/−54.4%，500 ns 侧约 +24.9%/−9.8%；两者都不能直接作为 200 ns 的预测验证。
 
@@ -127,7 +127,7 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 ## 10 ns 窄脉冲：先对齐，再校准峰值（2026-10-27）
 
-按用户建议，先只平移旧预测：SET/RESET 统一后移 8.24 ns 后峰时基本对齐，但幅值仍低约 65.5% / 77.8%。两组 LRS READ 边沿进一步支持约 14 ns 的有效观测延迟和较快的带宽响应；旧 10 ns 把延迟与带宽混在约 25 ns 的一阶时间常数中，明显压低了窄脉冲峰值。8.24 ns 是旧慢响应下的额外对比时移，不能再加到新延迟上。[纯平移对比](outputs/pulse/10ns_peak_refit/alignment_check.png)。
+按用户建议，先只平移旧预测：SET/RESET 统一后移 8.24 ns 后峰时基本对齐，但幅值仍低约 65.5% / 77.8%。两组 LRS READ 边沿进一步支持约 14 ns 的有效观测延迟和较快的带宽响应；旧 10 ns 把延迟与带宽混在约 25 ns 的一阶时间常数中，明显压低了窄脉冲峰值。8.24 ns 是旧慢响应下的额外对比时移，不能再加到新延迟上。[纯平移对比](output/pulse/10ns_peak_refit/alignment_check.png)。
 
 校准从 20 ns 参数出发，先保证两次 READ，再联合约束有符号 SET 正峰、RESET 负峰及实测峰时处幅值；统一固定观测延迟 14.5 ns。同时修正一个数值问题：不均匀网格上的节点电压梯度再滤波会破坏电容电荷守恒，现在按分段电压精确推进电容观测，保持每段电荷 CΔV。器件导电、开关与电热方程没有增加新机制；电容功率不计入细丝焦耳热，旧宽脉冲配置的默认重放行为保留。
 
@@ -139,7 +139,7 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 | SET / RESET 峰时误差 | 0 / −0.80 ns |
 | 全量 25000 点 RMSE | 48.19 µA |
 
-[最终对比图](outputs/pulse/10ns_peak_refit/10ns_hires/comparison.png)、[保存配置](outputs/pulse/10ns_peak_refit/10ns_hires/fit_config.json)及[数值复核](outputs/pulse/10ns_peak_refit/numerical_validation.json)均在独立目录，待用户验收。固定参数细化 0.5→0.25→0.125 ns，电流 RMS 变化为 0.268 / 0.032 µA，双峰每级变化均小于 0.025%。新预测 CSV 增加导电/电容的观测分量；原 `capacitive_a` 是节点梯度诊断列，不用于重建精确观测。
+[最终对比图](output/pulse/10ns_peak_refit/10ns_hires/comparison.png)、[保存配置](output/pulse/10ns_peak_refit/10ns_hires/fit_config.json)及[数值复核](output/pulse/10ns_peak_refit/numerical_validation.json)均在独立目录，待用户验收。固定参数细化 0.5→0.25→0.125 ns，电流 RMS 变化为 0.268 / 0.032 µA，双峰每级变化均小于 0.025%。新预测 CSV 增加导电/电容的观测分量；原 `capacitive_a` 是节点梯度诊断列，不用于重建精确观测。
 
 冻结旧 10 ns 器件参数、只调整观测响应与有效电容的对照也能恢复双峰幅值，支持先修正观测与优化，尚无必须新增器件机制的证据。有效电容约 6.590 pF、响应约 7.353 ns 仍相关；14.5 ns 也只是有效观测延迟，未完成线缆去嵌或真实 DUT 电压重建。脉冲后振铃尚未贴合，不能把端子峰值直接解释为本征导电开关速度。本轮只处理 10 ns，保留原始数据和既有宽脉冲结果。
 
@@ -160,7 +160,7 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 2 ns 的拟合从 0.5 ns 加细到 0.125 ns 后，READ 和峰值仍合格于 READ 门槛，但 RESET 幅值仍高约 24%。固定参数下 0.125→0.0625 ns 的 SET 峰变化约 2.76%，所以当前 2 ns 参数候选尚未数值收敛；0.0625→0.03125 ns 的 SET 峰变化约 0.16%。继续在更细网格完成重拟合后再评估。1 ns 的双级细化峰值变化低于 0.03%；5 ns 低于 0.37%。
 
-最终候选、配置、预测和数值检查分别保存在 [1 ns](outputs/pulse/1ns_peak_refit/1ns_hires/comparison.png)、[2 ns](outputs/pulse/2ns_peak_refit/2ns_hires/comparison.png)、[5 ns](outputs/pulse/5ns_peak_refit/5ns_hires/comparison.png)；共用观测拟合和电容敏感性记录位于 `outputs/pulse/sub10_shared_observation/`。原始数据及此前 30 个基线参考文件的 SHA256 复核一致。未增加器件物理状态或脉宽专属物理机制；失败方向主要集中在 1/2 ns RESET 过高与 5 ns 两种峰值偏低，需继续判断动力学方程和测量观测是否足够。
+最终候选、配置、预测和数值检查分别保存在 [1 ns](output/pulse/1ns_peak_refit/1ns_hires/comparison.png)、[2 ns](output/pulse/2ns_peak_refit/2ns_hires/comparison.png)、[5 ns](output/pulse/5ns_peak_refit/5ns_hires/comparison.png)；共用观测拟合和电容敏感性记录位于 `output/pulse/sub10_shared_observation/`。原始数据及此前 30 个基线参考文件的 SHA256 复核一致。未增加器件物理状态或脉宽专属物理机制；失败方向主要集中在 1/2 ns RESET 过高与 5 ns 两种峰值偏低，需继续判断动力学方程和测量观测是否足够。
 
 ### 2026-10-27：5 ns SET 过冲与振铃敏感性检查
 
@@ -168,7 +168,7 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 检查了一个目标函数问题：旧窄脉冲目标对 SET 与 RESET 峰值、各自完整脉冲窗口波形一视同仁；SET 窗口包含大量过冲后振铃测点，形状项可能牵制峰值。新增可选 `--relax-set-ringing`，把 SET 峰值权重从 2 提至 4、SET 全窗形状权重从 1 降至 0.15；RESET 权重和 READ 门槛不变。另允许 SET 峰值改善、RESET 峰值评分最多恶化 0.10 的候选进入评估。按 5 ns 原参数起点的重拟合仍停在原参数点，峰值无改善；10 ns 起点虽有小幅目标改善，但 SET 峰值误差恶化至 −37.3%，且 READ 误差接近 5% 门槛，未采纳。较细 `0.16 ns` 网格的完整优化运行未完成，不能据此声称网格效应已排除。
 
-这些结果表明放宽形状约束本身不足以恢复 5 ns SET 峰值。更可能需要显式校准观测电路的反射/振铃或通道偏斜，或者提高目标函数在平台区的数值可辨识性；需要独立带宽、阻抗或去嵌数据区分两者。所有尝试输出放在 `outputs/pulse/5ns_peak_relaxed*` 独立候选目录，不替换已接受结果、1/2 ns 结果或原始波形。
+这些结果表明放宽形状约束本身不足以恢复 5 ns SET 峰值。更可能需要显式校准观测电路的反射/振铃或通道偏斜，或者提高目标函数在平台区的数值可辨识性；需要独立带宽、阻抗或去嵌数据区分两者。所有尝试输出放在 `output/pulse/5ns_peak_relaxed*` 独立候选目录，不替换已接受结果、1/2 ns 结果或原始波形。
 
 ## 2026-10-27：统一逐曲线拟合入口与采纳输出整理
 
@@ -187,13 +187,13 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 | 2 ns | 保留原采纳结果 | −0.81% / −1.09% | −4.84% / −12.49% | 1.91% |
 | 1 ns | 保留原采纳结果 | +0.40% / +0.35% | −6.00% / −6.03% | 1.39% |
 
-因此，本轮证明统一入口可复现 10 ns 采纳曲线；其余七条在统一 85 μS 目标和观测软先验下未达到旧曲线对照容差，仍保留用户已采纳的原输出。统一拟合对照记录在 `configs/pulse_reproduction_report.json`，逐曲线入口配置见 `configs/accepted_pulse_fits.json`。`outputs/pulse` 现仅保留用户点名的八组输出目录；原始 HiRes CSV 的 SHA256 均与运行前一致。模型没有跨宽度联合拟合，也未据这些条件拟合宣称器件参数已具备跨脉宽可迁移性。
+因此，本轮证明统一入口可复现 10 ns 采纳曲线；其余七条在统一 85 μS 目标和观测软先验下未达到旧曲线对照容差，仍保留用户已采纳的原输出。统一拟合对照记录在 `configs/pulse_reproduction_report.json`，逐曲线入口配置见 `configs/accepted_pulse_fits.json`。`output/pulse` 现仅保留用户点名的八组输出目录；原始 HiRes CSV 的 SHA256 均与运行前一致。模型没有跨宽度联合拟合，也未据这些条件拟合宣称器件参数已具备跨脉宽可迁移性。
 
-统一批次复现命令：`uv run python fit_pulse.py fit-batch --batch-config configs/accepted_pulse_fits.json --output /tmp/rram-pulse-candidates`。批量清理由 manifest 的 `cleanup_unlisted_outputs` 显式开启；未开启时流程会拒绝运行。
+统一批次复现命令：`uv run python fit_pulse.py fit-batch --batch-config configs/accepted_pulse_fits.json --output /tmp/rram-pulse-candidates`。批量清理由 manifest 的 `cleanup_unlisted_output` 显式开启；未开启时流程会拒绝运行。
 
 ## 2026-10-27：统一结果全部采纳与目录标准化
 
-用户检查统一拟合候选后决定八组全部采纳；旧输出间的复现误差不再作为回退标准。所有结果现存于 `outputs/pulse/{1,2,5,10,20,100,200,500}ns_hires/`，每个目录均包含配置、参数、预测 CSV、对比图、指标报告和瞬态选项。旧嵌套目录、初轮结果、共享观测诊断和未采纳的其他输出已清除。
+用户检查统一拟合候选后决定八组全部采纳；旧输出间的复现误差不再作为回退标准。所有结果现存于 `output/pulse/{1,2,5,10,20,100,200,500}ns_hires/`，每个目录均包含配置、参数、预测 CSV、对比图、指标报告和瞬态选项。旧嵌套目录、初轮结果、共享观测诊断和未采纳的其他输出已清除。
 
 | 脉宽 | 初始 HRS 电导 (µS) | READ-LRS / HRS 均值误差 | SET / RESET 峰值误差 | 全记录 RMSE (µA) |
 | --- | ---: | ---: | ---: | ---: |
@@ -226,23 +226,23 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 ## 多脉冲外推（2026-11-09）
 
-已实现 `uv run python simulate_ltp.py`：100/10/1 ns 分别每阶段写入10/100/1000次，先SET后RESET，每阶段真实READ十次。周期2 μs，写入±电压为+1.2/−1.3 V；READ为0.2 V、500 ns半高宽、50 ns边沿。零偏解析冷却，结果独立保存于 `outputs/ltp_ltd/`。逐脉冲电导为周期结束虚拟读出，真实READ另存。三组步长减半及容差收紧对照通过；基准耗时约0.08/0.41/4.19秒（本机）。温度峰值为输出节点估计，非内部所有接受步的严格最大值。结果为条件参数外推，非实验验证；x为间隙、w为直径。
+已实现 `uv run python simulate_ltp.py`：100/10/1 ns 分别每阶段写入10/100/1000次，先SET后RESET，每阶段真实READ十次。周期2 μs，写入±电压为+1.2/−1.3 V；READ为0.2 V、500 ns半高宽、50 ns边沿。零偏解析冷却，结果独立保存于 `output/ltp_ltd/`。逐脉冲电导为周期结束虚拟读出，真实READ另存。三组步长减半及容差收紧对照通过；基准耗时约0.08/0.41/4.19秒（本机）。温度峰值为输出节点估计，非内部所有接受步的严格最大值。结果为条件参数外推，非实验验证；x为间隙、w为直径。
 
 ### 固定10 ns参数跨脉宽对照（2026-11-09）
 
-运行 `uv run python simulate_ltp.py --reference-width 10`，参数、初态、热时间常数全部固定为10 ns接受值，其余沿用2 μs周期及每阶段十次READ协议。结果位于 `outputs/ltp_ltd_fixed_10ns/`，不覆盖独立参数结果。写入网格加密后，三组状态、电导、采样温度峰值均通过收敛对照。100 ns SET首次饱和；10 ns渐进后饱和；1 ns SET变化小、RESET读出几乎无变化，不支持双向线性度随脉宽降低而改善。
+运行 `uv run python simulate_ltp.py --reference-width 10`，参数、初态、热时间常数全部固定为10 ns接受值，其余沿用2 μs周期及每阶段十次READ协议。结果位于 `output/ltp_ltd_fixed_10ns/`，不覆盖独立参数结果。写入网格加密后，三组状态、电导、采样温度峰值均通过收敛对照。100 ns SET首次饱和；10 ns渐进后饱和；1 ns SET变化小、RESET读出几乎无变化，不支持双向线性度随脉宽降低而改善。
 
 ### 连续LTP→LTD与共同100 μS初态（2026-11-09）
 
-`uv run python simulate_ltp.py --reference-width 10 --initial-conductance-us 100 --output outputs/ltp_ltd_fixed_10ns_g100` 固定10 ns参数及初始直径/历史尺度，由300 K、0.2 V下100 μS反解共同初始间隙。保存两阶段P=0，RESET P=0严格继承SET最终几何、温度及电导；图横轴为连续累计脉冲数。真实READ采样值因读出温度不同，与周期结束虚拟电导分开显示。旧计算本身已连续继承状态，但未显示阶段P=0，不能用首次RESET后的READ值代表RESET初态。本轮三组收敛检查均通过。
+`uv run python simulate_ltp.py --reference-width 10 --initial-conductance-us 100 --output output/ltp_ltd_fixed_10ns_g100` 固定10 ns参数及初始直径/历史尺度，由300 K、0.2 V下100 μS反解共同初始间隙。保存两阶段P=0，RESET P=0严格继承SET最终几何、温度及电导；图横轴为连续累计脉冲数。真实READ采样值因读出温度不同，与周期结束虚拟电导分开显示。旧计算本身已连续继承状态，但未显示阶段P=0，不能用首次RESET后的READ值代表RESET初态。本轮三组收敛检查均通过。
 
 ### 当前多脉冲方案：独立参数、共同初始电导（2026-11-09）
 
-按用户要求停止以固定10 ns参数作为当前方案。运行 `uv run python simulate_ltp.py --initial-conductance-us 100 --output outputs/ltp_ltd_individual_g100`，100/10/1 ns分别加载各自已接受的参数及热时间常数；保留各组初始直径和历史尺度，反解间隙使初始电导均为100 μS。RESET连续继承SET终态，时序保持2 μs周期、每阶段十次READ。三组数值收敛通过，参数来源、共同初始电导和阶段连续性均已核验。1 ns仍首次SET饱和（约483.15 μS），RESET几乎无变化；切回独立参数未解决该物理预测问题。保留旧目录作对照，不覆盖接受基线。
+按用户要求停止以固定10 ns参数作为当前方案。运行 `uv run python simulate_ltp.py --initial-conductance-us 100 --output output/ltp_ltd_individual_g100`，100/10/1 ns分别加载各自已接受的参数及热时间常数；保留各组初始直径和历史尺度，反解间隙使初始电导均为100 μS。RESET连续继承SET终态，时序保持2 μs周期、每阶段十次READ。三组数值收敛通过，参数来源、共同初始电导和阶段连续性均已核验。1 ns仍首次SET饱和（约483.15 μS），RESET几乎无变化；切回独立参数未解决该物理预测问题。保留旧目录作对照，不覆盖接受基线。
 
 ### 实测LTP/LTD定性拟合入口（2026-11-09）
 
-新增 `uv run python fit_ltp.py`，结果独立保存于 `outputs/ltp_ltd_fit/`。原始数据不改写，带表头副本、SHA256审计和逐周期负向READ电导位于各脉宽子目录。实际SET/RESET次数为50/50、500/500、1000/1000；每周期均执行−0.4 V READ，不能沿用此前稀疏READ模拟。拟合连续保留状态，以少量动力学及传导参数拟合趋势，初态不强制100 μS。1 ns写入波形依赖已确认设定和vsense插值重建，须报告重建不确定性。首轮100/10 ns误差约65%/39%，尚未达到20%目标，不是已接受拟合基线。分阶段参数释放、1 ns波形敏感性及最终物理可辨识性检查仍待完成，不得将优化器success作为校准完成。
+新增 `uv run python fit_ltp.py`，结果独立保存于 `output/ltp_ltd_fit/`。原始数据不改写，带表头副本、SHA256审计和逐周期负向READ电导位于各脉宽子目录。实际SET/RESET次数为50/50、500/500、1000/1000；每周期均执行−0.4 V READ，不能沿用此前稀疏READ模拟。拟合连续保留状态，以少量动力学及传导参数拟合趋势，初态不强制100 μS。1 ns写入波形依赖已确认设定和vsense插值重建，须报告重建不确定性。首轮100/10 ns误差约65%/39%，尚未达到20%目标，不是已接受拟合基线。分阶段参数释放、1 ns波形敏感性及最终物理可辨识性检查仍待完成，不得将优化器success作为校准完成。
 
 实测首轮三组候选已生成：100/10/1 ns范围归一化RMSE约65%/39%/29%，均未达到20%工作目标。1 ns生成能垒接近2.2 eV上界、释放能垒接近0.6 eV下界，不能作为可靠材料参数。当前代码含三初值搜索；首轮报告不含完整波形重建敏感性，现阶段结果仅为诊断候选。
 
@@ -252,74 +252,74 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 ### READ趋势拟合实际结果（2026-11-09）
 
-已完成三组基础趋势拟合及场增强/复合能垒受限释放对照。汇总图及诊断见 `outputs/ltp_ltd_read_trend/comparison.png`、`summary.json`。100 ns选扩展候选，归一化RMSE约18%，趋势较合理但释放能垒贴近下界；10 ns保留基础候选（约39%），方向及变化量通过宽松判据，但LTD下降过快、终值偏低；1 ns基础和扩展均约29%，电导变化近乎为零，趋势失败。所有候选数值复算通过。不能仅凭较低RMSE或优化器success接受1 ns结果，未更新接受基线。扩展复现：`uv run python fit_ltp.py --extended --width 100 --max-nfev 12 --output outputs/ltp_ltd_read_trend_extended`；10/1 ns扩展各使用8次评价预算，基础三组使用20次。后续仍需1 ns输入重建敏感性及可辨识性分析。
+已完成三组基础趋势拟合及场增强/复合能垒受限释放对照。汇总图及诊断见 `output/ltp_ltd_read_trend/comparison.png`、`summary.json`。100 ns选扩展候选，归一化RMSE约18%，趋势较合理但释放能垒贴近下界；10 ns保留基础候选（约39%），方向及变化量通过宽松判据，但LTD下降过快、终值偏低；1 ns基础和扩展均约29%，电导变化近乎为零，趋势失败。所有候选数值复算通过。不能仅凭较低RMSE或优化器success接受1 ns结果，未更新接受基线。扩展复现：`uv run python fit_ltp.py --extended --width 100 --max-nfev 12 --output output/ltp_ltd_read_trend_extended`；10/1 ns扩展各使用8次评价预算，基础三组使用20次。后续仍需1 ns输入重建敏感性及可辨识性分析。
 
 ### 更新实验数据的平均READ拟合（2026-11-09）
 
-已确认三组原始CSV SHA256全部更新；按平均电流/平均器件电压定义重新拟合，输出 `outputs/ltp_ltd_mean_read_updated/`，不覆盖已接受基线。复现：`uv run python fit_ltp.py --extended --max-nfev 12 --output outputs/ltp_ltd_mean_read_updated`。100/10/1 ns范围归一化RMSE约14.4%/11.2%/14.9%，三组数值复算均通过。100及10 ns通过宽松趋势判据；100 ns生成能垒接近2.2 eV上界且早期点有偏差；10 ns达到评价预算。1 ns已恢复明显LTD（变化量约实测82%），但LTP初始电导偏高、增幅仅实测32%，仍未通过完整趋势判据。参数仍在预设边界内，不宣称唯一可辨识。汇总图见comparison.png、诊断见summary.json。READ提取改为按周期切片，已逐值验证三组与原提取实现一致；60项测试及Ruff检查通过。后续重点为1 ns初态/几何可辨识性和写入波形重建敏感性，不通过放宽验收隐藏LTP偏差。
+已确认三组原始CSV SHA256全部更新；按平均电流/平均器件电压定义重新拟合，输出 `output/ltp_ltd_mean_read_updated/`，不覆盖已接受基线。复现：`uv run python fit_ltp.py --extended --max-nfev 12 --output output/ltp_ltd_mean_read_updated`。100/10/1 ns范围归一化RMSE约14.4%/11.2%/14.9%，三组数值复算均通过。100及10 ns通过宽松趋势判据；100 ns生成能垒接近2.2 eV上界且早期点有偏差；10 ns达到评价预算。1 ns已恢复明显LTD（变化量约实测82%），但LTP初始电导偏高、增幅仅实测32%，仍未通过完整趋势判据。参数仍在预设边界内，不宣称唯一可辨识。汇总图见comparison.png、诊断见summary.json。READ提取改为按周期切片，已逐值验证三组与原提取实现一致；60项测试及Ruff检查通过。后续重点为1 ns初态/几何可辨识性和写入波形重建敏感性，不通过放宽验收隐藏LTP偏差。
 
 ### 1 ns首周期debug（2026-11-09）
 
-`uv run python debug_ltp_first.py` 输出 `outputs/ltp_ltd_first_cycle_debug/`。固定新数据拟合参数重放：初始虚拟G约105 μS，SET上升沿约92.5 ps闭合0.583 nm间隙，直径仅2.500→2.502 nm；READ约478 μS而实测159 μS。细化结果几乎一致；无SET约107 μS，实际READ电压替换约482 μS，初始直径1 nm约200 μS（此改动同时改变初态电导，仅为敏感性试验）。首周期起点偏高主要源于间隙过早闭合与固定初始几何，READ扰动和冷却不是主因。发现并修复目标函数把第一窗口中位数当作首READ约束的问题，新增显式首末READ残差及回归测试；尚未按修复后的目标重新全局拟合，旧候选未覆盖。SET真实边沿欠采样，测量通道电流与模型导电电流不能直接等同。
+`uv run python debug_ltp_first.py` 输出 `output/ltp_ltd_first_cycle_debug/`。固定新数据拟合参数重放：初始虚拟G约105 μS，SET上升沿约92.5 ps闭合0.583 nm间隙，直径仅2.500→2.502 nm；READ约478 μS而实测159 μS。细化结果几乎一致；无SET约107 μS，实际READ电压替换约482 μS，初始直径1 nm约200 μS（此改动同时改变初态电导，仅为敏感性试验）。首周期起点偏高主要源于间隙过早闭合与固定初始几何，READ扰动和冷却不是主因。发现并修复目标函数把第一窗口中位数当作首READ约束的问题，新增显式首末READ残差及回归测试；尚未按修复后的目标重新全局拟合，旧候选未覆盖。SET真实边沿欠采样，测量通道电流与模型导电电流不能直接等同。
 
 ### 1 ns第一条路径：慢SET搜索（2026-11-09）
 
-已实现 `uv run python fit_ltp.py --extended --width 1 --slow-set --max-nfev 20 --output outputs/ltp_ltd_1ns_slow_set`，初始直径仍固定2.5 nm；提高生成能垒、降低场增强，首周期筛选及全序列代价选择初值，并显式约束前2/3/5/10/20次READ。结果：Ea约2.173 eV、alpha约0.285 nm；首周期末间隙约0.265 nm，首READ约157.29 μS，实测158.51 μS。原优化网格未通过收敛对照；`uv run python validate_ltp_slow.py` 固定参数细化后，rtol=1e-4/3e-5/1e-5均在约第22脉冲发生突变，后两次差异通过检查。首周期改善，但整个LTP仍是延迟突变后平台，不是合理渐进更新；不采纳为基线。输出位于 `outputs/ltp_ltd_1ns_slow_set/1ns/`，详见path1_summary.json和validation.png。初态也是拟合变量，不是独立实测；62项测试及Ruff通过。
+已实现 `uv run python fit_ltp.py --extended --width 1 --slow-set --max-nfev 20 --output output/ltp_ltd_1ns_slow_set`，初始直径仍固定2.5 nm；提高生成能垒、降低场增强，首周期筛选及全序列代价选择初值，并显式约束前2/3/5/10/20次READ。结果：Ea约2.173 eV、alpha约0.285 nm；首周期末间隙约0.265 nm，首READ约157.29 μS，实测158.51 μS。原优化网格未通过收敛对照；`uv run python validate_ltp_slow.py` 固定参数细化后，rtol=1e-4/3e-5/1e-5均在约第22脉冲发生突变，后两次差异通过检查。首周期改善，但整个LTP仍是延迟突变后平台，不是合理渐进更新；不采纳为基线。输出位于 `output/ltp_ltd_1ns_slow_set/1ns/`，详见path1_summary.json和validation.png。初态也是拟合变量，不是独立实测；62项测试及Ruff通过。
 
 ### 1 ns薄细丝初态拟合（2026-11-09）
 
-已运行 `uv run python fit_ltp.py --extended --width 1 --fit-initial-width --max-nfev 20 --output outputs/ltp_ltd_1ns_thin_filament`，不强制间隙保持打开。初始有效直径在0.5–2.5 nm内拟合，结果约0.829 nm；首次SET闭合间隙，直径约0.829→0.833 nm，随后LTP逐渐扩径至4.979 nm。首READ约171 μS（实测159 μS），范围归一化RMSE约6.9%，LTP/LTD均通过定性判据，参数不贴边，数值复算通过。相同材料参数和器件端波形下只把初始直径改回2.5 nm，首READ升至约495 μS；对照未重新拟合。输出见 `outputs/ltp_ltd_1ns_thin_filament/1ns/fit.png`、`mechanism_comparison.png`及`mechanism_summary.json`。这支持模型内快速闭合后扩径的可行解释，不是实际亚纳米形貌或脉宽因果关系的证明；RESET阶段几何仍按原模型只改变间隙。63项测试、Ruff通过，未覆盖已接受基线。后续可辨识性与独立条件验证仍待完成。
+已运行 `uv run python fit_ltp.py --extended --width 1 --fit-initial-width --max-nfev 20 --output output/ltp_ltd_1ns_thin_filament`，不强制间隙保持打开。初始有效直径在0.5–2.5 nm内拟合，结果约0.829 nm；首次SET闭合间隙，直径约0.829→0.833 nm，随后LTP逐渐扩径至4.979 nm。首READ约171 μS（实测159 μS），范围归一化RMSE约6.9%，LTP/LTD均通过定性判据，参数不贴边，数值复算通过。相同材料参数和器件端波形下只把初始直径改回2.5 nm，首READ升至约495 μS；对照未重新拟合。输出见 `output/ltp_ltd_1ns_thin_filament/1ns/fit.png`、`mechanism_comparison.png`及`mechanism_summary.json`。这支持模型内快速闭合后扩径的可行解释，不是实际亚纳米形貌或脉宽因果关系的证明；RESET阶段几何仍按原模型只改变间隙。63项测试、Ruff通过，未覆盖已接受基线。后续可辨识性与独立条件验证仍待完成。
 
 
 ### 本轮统一策略结果及清理决定
 
 100/10/1 ns分别由更新平均READ候选、更新平均READ候选、0.829 nm薄细丝候选暖启动。保留完整暖启动及0.65/0.8/1.0/1.5/2.5 nm筛选；每组一次七参数联合优化，最多20次函数评价，实际7/5/5次、ftol终止。归一化RMSE 13.11%/9.23%/6.82%，初始有效直径1.417/2.122/0.829 nm。三组数值对照与宽松趋势均通过；100 ns首READ偏高214.66 μS、生成能垒近上界、SET快速饱和后长平台仍未解决，不能以优化终止证明校准完成。
 
-用户要求outputs仅保留ltp_ltd_hires，故删除旧DC、单周期HiRes输出及全部LTP/LTD历史候选；这是存储范围变更，不代表旧DC/单周期拟合均失败。未删除原始实验数据。把三组实际暖启动参数、初态和热选项独立保存于configs/ltp_ltd_hires.json，旧路径仅保留为来源文字。删除debug_ltp_first.py、validate_ltp_slow.py、simulate_ltp.py及其专属测试，删除fit_ltp.py中的固定初始直径、慢SET和旧多初值动力学搜索分支。保留原器件方程及本轮仍使用的零偏解析冷却。删除已退役输出专属的DC/20 ns字节重放测试，保留通用物理、数据处理和求解器测试，增加当前LTP/LTD连续状态检查。旧单周期批量清单和旧复现报告删除，避免引用已删除输出。
+用户要求output仅保留ltp_ltd_hires，故删除旧DC、单周期HiRes输出及全部LTP/LTD历史候选；这是存储范围变更，不代表旧DC/单周期拟合均失败。未删除原始实验数据。把三组实际暖启动参数、初态和热选项独立保存于configs/ltp_ltd_hires.json，旧路径仅保留为来源文字。删除debug_ltp_first.py、validate_ltp_slow.py、simulate_ltp.py及其专属测试，删除fit_ltp.py中的固定初始直径、慢SET和旧多初值动力学搜索分支。保留原器件方程及本轮仍使用的零偏解析冷却。删除已退役输出专属的DC/20 ns字节重放测试，保留通用物理、数据处理和求解器测试，增加当前LTP/LTD连续状态检查。旧单周期批量清单和旧复现报告删除，避免引用已删除输出。
 
 ### 删除前的候选目录诊断索引
 
-- 删除 `outputs/dc`。
-- 删除 `outputs/ltp_ltd`。
-- 删除 `outputs/ltp_ltd_1ns_slow_set`。
+- 删除 `output/dc`。
+- 删除 `output/ltp_ltd`。
+- 删除 `output/ltp_ltd_1ns_slow_set`。
   1ns/report.json: {"normalized_rmse": 0.2511739067384626, "convergence_pass": false, "qualitative_target_pass": false, "message": "Both `ftol` and `xtol` termination conditions are satisfied.", "nfev": 10, "bound_hits": []}
-- 删除 `outputs/ltp_ltd_1ns_thin_filament`。
+- 删除 `output/ltp_ltd_1ns_thin_filament`。
   1ns/report.json: {"normalized_rmse": 0.0688126321520802, "convergence_pass": true, "qualitative_target_pass": true, "message": "`ftol` termination condition is satisfied.", "nfev": 7, "bound_hits": []}
-- 删除 `outputs/ltp_ltd_first_cycle_debug`。
-- 删除 `outputs/ltp_ltd_fit`。
+- 删除 `output/ltp_ltd_first_cycle_debug`。
+- 删除 `output/ltp_ltd_fit`。
   100ns/report.json: {"normalized_rmse": 0.6505629735903009, "convergence_pass": true, "message": "`xtol` termination condition is satisfied.", "nfev": 3}
   10ns/report.json: {"normalized_rmse": 0.38526822202149974, "convergence_pass": true, "message": "`xtol` termination condition is satisfied.", "nfev": 5}
   1ns/report.json: {"normalized_rmse": 0.2864858114952253, "convergence_pass": true, "message": "`ftol` termination condition is satisfied.", "nfev": 2}
-- 删除 `outputs/ltp_ltd_fit_multistart`。
+- 删除 `output/ltp_ltd_fit_multistart`。
   100ns/report.json: {"normalized_rmse": 0.6505629735903009, "convergence_pass": true, "qualitative_target_pass": false, "message": "`xtol` termination condition is satisfied.", "nfev": 3, "bound_hits": []}
   10ns/report.json: {"normalized_rmse": 0.4576527451693235, "convergence_pass": true, "qualitative_target_pass": false, "message": "The maximum number of function evaluations is exceeded.", "nfev": 3, "bound_hits": []}
   1ns/report.json: {"normalized_rmse": 0.2864858114952253, "convergence_pass": true, "qualitative_target_pass": false, "message": "`ftol` termination condition is satisfied.", "nfev": 2, "bound_hits": [0, 1, 3]}
-- 删除 `outputs/ltp_ltd_fixed_10ns`。
-- 删除 `outputs/ltp_ltd_fixed_10ns_g100`。
-- 删除 `outputs/ltp_ltd_individual_g100`。
-- 删除 `outputs/ltp_ltd_mean_read`。
+- 删除 `output/ltp_ltd_fixed_10ns`。
+- 删除 `output/ltp_ltd_fixed_10ns_g100`。
+- 删除 `output/ltp_ltd_individual_g100`。
+- 删除 `output/ltp_ltd_mean_read`。
   100ns/report.json: {"normalized_rmse": 0.2135947554398116, "convergence_pass": true, "qualitative_target_pass": true, "message": "The maximum number of function evaluations is exceeded.", "nfev": 12, "bound_hits": []}
   10ns/report.json: {"normalized_rmse": 0.14236911515409553, "convergence_pass": true, "qualitative_target_pass": false, "message": "The maximum number of function evaluations is exceeded.", "nfev": 12, "bound_hits": []}
   1ns/report.json: {"normalized_rmse": 0.2815754304522121, "convergence_pass": true, "qualitative_target_pass": false, "message": "`ftol` termination condition is satisfied.", "nfev": 4, "bound_hits": [0]}
-- 删除 `outputs/ltp_ltd_mean_read_reset_seed`。
+- 删除 `output/ltp_ltd_mean_read_reset_seed`。
   1ns/report.json: {"normalized_rmse": 0.13646007668705967, "convergence_pass": true, "qualitative_target_pass": false, "message": "The maximum number of function evaluations is exceeded.", "nfev": 12, "bound_hits": [0]}
-- 删除 `outputs/ltp_ltd_mean_read_updated`。
+- 删除 `output/ltp_ltd_mean_read_updated`。
   100ns/report.json: {"normalized_rmse": 0.14380638952516286, "convergence_pass": true, "qualitative_target_pass": true, "message": "`ftol` termination condition is satisfied.", "nfev": 7, "bound_hits": [0]}
   10ns/report.json: {"normalized_rmse": 0.11199739594308633, "convergence_pass": true, "qualitative_target_pass": true, "message": "The maximum number of function evaluations is exceeded.", "nfev": 12, "bound_hits": []}
   1ns/report.json: {"normalized_rmse": 0.14876651138546776, "convergence_pass": true, "qualitative_target_pass": false, "message": "`ftol` termination condition is satisfied.", "nfev": 6, "bound_hits": []}
-- 删除 `outputs/ltp_ltd_read_trend`。
+- 删除 `output/ltp_ltd_read_trend`。
   100ns/report.json: {"normalized_rmse": 0.6504031525718902, "convergence_pass": true, "qualitative_target_pass": false, "message": "`xtol` termination condition is satisfied.", "nfev": 2, "bound_hits": [0]}
   10ns/report.json: {"normalized_rmse": 0.385946589873617, "convergence_pass": true, "qualitative_target_pass": true, "message": "`xtol` termination condition is satisfied.", "nfev": 3, "bound_hits": []}
   1ns/report.json: {"normalized_rmse": 0.28638799602369147, "convergence_pass": true, "qualitative_target_pass": false, "message": "Both `ftol` and `xtol` termination conditions are satisfied.", "nfev": 2, "bound_hits": []}
-- 删除 `outputs/ltp_ltd_read_trend_extended`。
+- 删除 `output/ltp_ltd_read_trend_extended`。
   100ns/report.json: {"normalized_rmse": 0.18049878927547908, "convergence_pass": true, "qualitative_target_pass": true, "message": "`xtol` termination condition is satisfied.", "nfev": 3, "bound_hits": [1]}
   10ns/report.json: {"normalized_rmse": 0.3419203697434591, "convergence_pass": true, "qualitative_target_pass": false, "message": "`xtol` termination condition is satisfied.", "nfev": 3, "bound_hits": [0]}
   1ns/report.json: {"normalized_rmse": 0.28638799801280024, "convergence_pass": true, "qualitative_target_pass": false, "message": "Both `ftol` and `xtol` termination conditions are satisfied.", "nfev": 2, "bound_hits": []}
-- 删除 `outputs/pulse`。
+- 删除 `output/pulse`。
 
 通用单周期fit_pulse入口改为显式提供--reference-parameters、--seed-config或--resume，去除对已删除DC参数与隐式500 ns种子的依赖；批次报告默认写输出目录，不再写已删除清单旁。原始数据未更改。
 
-2026-11-10清理验收：outputs仅ltp_ltd_hires；66项测试通过（移除两项退役基线重放，替换外推连续性测试并新增显式参考参数CLI检查），Ruff静态/格式检查与git diff --check通过。100/10/1 ns原始SHA256与审计一致，三组固定最终参数全序列READ重放差异均为0；未重新优化、未提交Git。
+2026-11-10清理验收：output仅ltp_ltd_hires；66项测试通过（移除两项退役基线重放，替换外推连续性测试并新增显式参考参数CLI检查），Ruff静态/格式检查与git diff --check通过。100/10/1 ns原始SHA256与审计一致，三组固定最终参数全序列READ重放差异均为0；未重新优化、未提交Git。
 
 2026-11-10 1.0 V原初态独立探索：仅缩放generation_alpha_m（100/10/1 ns：1.10/0.67/0.77）。1 ns首次全序列收敛对照失败，未放宽阈值，继续减半rtol、atol_m及分段最大步长；每轮判定保存于独立输出summary.json的numerical_checks。不修改接受拟合。
 最终1 ns探索：两次收敛对照失败后，以rtol=2.5e-5、atol_m=2.5e-14 m、最大步长为初始的1/4作为输出，与再减半结果对照通过，最大误差/允许误差=0.2414。闭合脉冲由粗解156变为155，采用细化输出。100/10 ns对照亦通过。69项测试及Ruff静态/格式检查通过。
@@ -334,3 +334,43 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 
 2026-11-10 用户更新采纳状态：ltp_ltd_measured_independent改名ltp_ltd_simulate；LTP/LTD 10 ns因实测趋势问题撤回，数据、校准、仿真均删除。DC/Pulse恢复原结果，撤回本日志此前53.651 μA DC及新Pulse批次作为当前结果的结论；此前记录仅供历史追溯。清理相关日志和入口改动，恢复与当前产物对应的采纳清单及重放测试。
 本次整理验证：67项测试通过（含恢复的DC/Pulse固定参数重放），Ruff静态/格式及git diff --check通过。当前DC/Pulse产物、入口、采纳清单与恢复版本一致；100/1 ns LTP审计SHA256、仿真参数来源及两组汇总已核对；比较图仅用保留的逐点结果重建，无重新拟合。
+
+
+## 2026-11-25 HiRes Pulse READ 优先校准候选
+
+归档于 `tmp/pulse_read_first_candidate_2026-11-25/`，原批次为 `tmp/pulse-read-first-all-IBD7rL/`。保存 11 个初值分支及八个保留候选的参数、对齐审计、完整预测、状态轨迹、比较图和终止日志。清单保存原始 CSV 的 SHA-256、最终报告链接、实际初值坐标、带符号 DC 参考文件和拟合代码校验值。500、20、5 ns 另从早期候选的坐标起步，并投影到本轮边界。
+
+### 数据、求解与目标
+
+- 入口为 `fit_pulse.py edge-joint --edge-objective read-first`，实现位于 `fit_pulse_joint.py`。八组逐组独立拟合，输入 `voltage_v` 和 `measured_a` 已换算为器件电压和带符号电流。SET、RESET 按各自极性定位局部 30% 上穿，将两条电流相对电压的时差取中位数并固定，只在观测端应用一次。1 ns 和 2 ns 的电压前沿检测以标称写入宽度为窗口，避免背景淹没窄脉冲。
+- LRS/HRS READ 均值窗为 1.10–1.50 µs 和 3.10–3.50 µs，波形及包络窗为 1.00–1.60 µs 和 3.00–3.60 µs。SET/RESET 峰在各自起点后的 `min(500, 脉宽_ns + 80)` ns 窗内选取，SET 取正峰、RESET 取负峰，按幅值报告相对误差。
+- 采用有界 `scipy.optimize.least_squares` 和基于参数范围的有限差分 Jacobian，`x_scale=jac`，`ftol=xtol=1e-5`。每个初值总预算为 45 次函数评价。第一阶段最多用 30 次，残差包含两个 READ 均值相对误差除以 0.01、权重各为 0.1 的 READ 波形残差和初态电导软约束。未通过双网格 READ 时，剩余预算继续优化 READ。
+- 两个 READ 在主网格和减半网格都进入 ±5% 后，将剩余预算用于细化。细化残差含四项幅值相对误差除以 0.05、超过 4% 后施加的 READ 罚项 `40*max(abs(error)-0.04,0)/0.05`、权重 2 的 READ 波形项和权重 0.5 的初态电导项。双网格复核若有 READ 超过 5%，回退细化前候选。跨初值先比较 READ 是否达标，再比较四项最大绝对相对误差。无达标解时，按双网格两 READ 的最大绝对误差排序。全波形 RMSE 仅用于报告。
+
+### 模型假设和对照结论
+
+- 共用场辅助电热瞬态模型和连续 SET→READ→RESET→READ 状态。电容使用守恒的 `C*dV/dt` 观测项，与导电电流、一阶通道响应及固定时移分开；电容不进入细丝焦耳热。电容范围 3–8 pF，通道响应 4–12 ns，初态电导软目标 100 µS。
+- 100 ns 沿用可调直径上限模型，生成能垒 0.7–2.5 eV、场辅助长度 0.1–2.0 nm、初始直径 0.5–4 nm、径向生成尺度 0.1–5 nm。闭合后 SET 扩径有效场为 `abs(V_internal)/max(x0/s_r,a)`，径向场增强因子 `s_r` 的范围为 1–4。直径上限可在 5–8 nm 之间调整，同时影响旧细丝截面积和背景导电面积。这些量属于条件校准。其余七组沿用默认径向场（因子 1）、DC 参考的径向尺度、2.5 nm 初始直径和 5 nm 几何上限。
+- 100 ns 单变量对照中，加入写入峰邻域、回零沿、过量反向电流罚项及低权重 Huber 尾段可减小反向尖峰和局部 RMSE，但 HRS READ 包络偏差增大。100、10、1 ns 的分区加权 MSE 对照降低全波形和回零沿 RMSE，同时在若干组损失写入峰幅值。回零沿与分区 MSE 为对照目标，本批采用 READ 优先目标。
+
+### 保留候选与验收
+
+| 脉宽 | LRS READ | HRS READ | SET 峰 | RESET 峰 |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ns | −6.86% | +0.09% | −22.70% | −45.43% |
+| 200 ns | −0.02% | +0.83% | −0.22% | +0.15% |
+| 100 ns | +3.96% | −1.19% | −17.70% | +1.53% |
+| 20 ns | +24.71% | −1.15% | +17.50% | −20.34% |
+| 10 ns | −0.60% | +0.05% | −4.49% | +4.21% |
+| 5 ns | +0.41% | +0.35% | −30.28% | +18.77% |
+| 2 ns | +1.89% | −1.78% | −14.69% | +11.45% |
+| 1 ns | +4.00% | −2.70% | −0.77% | +11.51% |
+
+11 个分支均正常导出，每组 25,000 个预测值和减半网格结果均通过有限值检查，源 CSV SHA-256 与审计一致。500 ns 和 20 ns 的 READ 均值未过门槛；其余六组双网格均通过。200 ns 和 10 ns 的四项幅值均在 ±5% 内；八组 HRS READ 包络仍超出 ±10%。归档登记为候选，已采纳清单保持原样。
+
+
+### 2026-11-25 用户采纳记录
+
+将八个 READ 优先候选原样复制到 `output/pulse/<脉宽>ns_hires/`，以 `output/pulse/accepted_manifest.json` 记录采纳、来源、实测文件 SHA-256 和各组误差。复制参数 JSON、对比图、逐点预测 CSV、状态轨迹、报告、输入审计及上升沿对齐记录，并从已有产物整理自含拟合配置和数值细化 JSON。校对八组各 25,000 行、原始数据校验值及五类核心产物与候选的逐文件校验值。归档工作未重新优化；仍保留原报告中的 READ、峰值和包络偏差。原候选和旧批次配方保留。
+
+采纳重放验证：使用各组导出的 fit_config.json 和固定器件参数，在原网格和减半网格逐点重放。八组两套预测均与归档 CSV 一致（绝对容差 1e-15 A）。

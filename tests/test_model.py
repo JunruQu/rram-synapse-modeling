@@ -178,6 +178,34 @@ class DynamicsTests(unittest.TestCase):
         self.assertAlmostEqual(reversed_rates.dx_m_s / rates.dx_m_s, 1)
         self.assertEqual(switching_rates(0, s).dx_m_s, 0)
 
+    def test_radial_field_extension_is_limited_to_closed_set(self):
+        p = Parameters(generation_ev=1.8, generation_alpha_m=0.3e-9)
+        enhanced = replace(p, radial_field_scale=4)
+        closed = State(0, 2.5e-9, 1e-9)
+        open_gap = replace(closed, x_m=0.1e-9)
+        self.assertEqual(
+            switching_rates(0.2, open_gap, p), switching_rates(0.2, open_gap, enhanced)
+        )
+        self.assertEqual(
+            switching_rates(-0.5, closed, p), switching_rates(-0.5, closed, enhanced)
+        )
+        self.assertGreater(
+            switching_rates(0.2, closed, enhanced).dw_m_s,
+            switching_rates(0.2, closed, p).dw_m_s,
+        )
+        self.assertEqual(
+            switching_rates(0.2, closed, enhanced),
+            switching_rates(0.2, closed, replace(enhanced, radial_field_scale=8)),
+        )
+        full_width = replace(closed, w_m=p.filament_max_m)
+        self.assertEqual(switching_rates(0.2, full_width, enhanced).dw_m_s, 0)
+        self.assertGreater(
+            switching_rates(
+                0.2, full_width, replace(enhanced, filament_max_m=8e-9)
+            ).dw_m_s,
+            0,
+        )
+
     def test_set_then_reset_and_bounded_geometry(self):
         r = simulate_dc([0, 0.001, 0.002, 0.003, 0.004], [0, 1, 0, -2, 0])
         self.assertEqual(r.states[1].x_m, 0)

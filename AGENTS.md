@@ -1,28 +1,26 @@
-# 项目工作约定
+# Repository Guidelines
 
-## 核心上下文
+## Project Structure
 
-- 先读 `README.md`：模型、算法、输入/输出及已采纳清单以该文档和保存配置为准；待办见 `TODO.md`，失败/撤回历史见 `DEBUG_HISTORY.log`，不维护CONTEXT.md。
-- 当前保留原DC/Pulse结果、100/1 ns LTP校准及 `ltp_ltd_simulate` 固定参数预测。LTP 10 ns因实测趋势问题撤回，不恢复；Pulse 10 ns是另一项实验，保留。
-- 同一物理方程、各条件独立参数；拟合和数值对照不证明几何真实、参数唯一或脉宽因果作用。100 ns LTP早期饱和/首READ偏高、1 ns输入重建不确定性仍未解决。
+`rram_model.py` contains the shared RRAM device equations and DC and transient solvers. `fit_dc.py`, `fit_pulse.py`, and `fit_ltp.py` calibrate the corresponding experiments. `fit_pulse_joint.py` implements the current HiRes `edge-joint` workflow. `simulate_ltp_independent.py` runs fixed-parameter LTP predictions. JSON recipes live in `configs/`, measurement inputs in `data/`, accepted results in `output/`, candidate runs in `tmp/`, and pytest suites in `tests/`. Read `README.md` for workflows and accepted results, `MODEL_NOTES.md` for physical assumptions, and `DEBUG_HISTORY.log` for prior investigations.
 
-## 已采纳结果只读
+## Development Commands
 
-- **README.md明确列入“已采纳结果”清单的目录和文件默认只读。除非用户明确要求更新相应已采纳结果，否则不得修改、覆盖、删除、重命名或重新生成，包括图、汇总、参数、配置及数据副本。**
-- 可只读检查，或复制到独立目录重放和验证。修改代码/文档、运行测试、生成候选不等于授权更新采纳结果；新结果写独立待选目录。
-- `outputs/`中新增目录不自动采纳；用户明确采纳后才更新README清单。不得通过自行修改清单绕过只读规则。
-- 执行前核对实际写入路径：`fit-batch`会写回并清理 `outputs/pulse/`，多脉冲仿真入口固定写 `ltp_ltd_simulate/`，部分入口默认也指向采纳目录；未经授权不得直接运行覆盖，应隔离运行或实现独立候选输出。
+- `uv sync --group dev` installs dependencies for Python 3.11 or newer.
+- `uv run pytest` runs the full suite. Use `uv run pytest tests/test_transient.py` for focused transient checks.
+- `uvx --from ruff==0.16.10 ruff check .` checks lint and import order. `uvx --from ruff==0.16.10 ruff format --check .` checks formatting.
+- `uv run python fit_pulse.py edge-joint --edge-objective read-first --input data --dc-reference output/pulse/dc_reference_parameters.json --output tmp/pulse-candidate` fits eight Pulse datasets using the local DC reference.
 
-## 物理与数据约束
+## Coding Style and Tests
 
-- 公式集中于 `rram_model.py`；修改前核对 `MODEL_NOTES.md`、本地论文与中文注释，保留原式、假设、扩展的区别。内部m/A/V/s/K，能垒eV配合KB_EV；w是直径，金属电导率指数为 `+E_AC/(kBT)`。
-- 保留电热耦合及WRITE/READ/冷却、SET→RESET连续历史；导电、电容、热弛豫、观测响应分开，电容充电功率不计为细丝焦耳热。不无依据新增脉宽专属机制或逐周期参数。
-- 原始CSV不覆盖、排序、取绝对值、平均周期或静默丢点；转换在副本进行，保留源列与SHA256，禁止CSV换行归一化。
-- HiRes：I=vsense/50 Ω、V_DUT=vforce−vsense，已扣除50 Ω压降、不限流；DC约0.5 ms/点且仅SET限流1 mA，不能混用。LTP READ定义为1.15–1.45 μs平均电流/平均器件电压。
+Use four-space indentation, `snake_case` for functions and variables, and Ruff settings from `pyproject.toml`. Keep shared equations in `rram_model.py` and include units where they help readers interpret parameters.
 
-## 实现与验证
+Use pytest with `test_*.py` modules and descriptive `test_*` function names. The project sets no numeric coverage threshold. For equation or solver changes, check physical limits, state continuity and bounds, conservation, and convergence under step-size or tolerance refinement. Compare results at the same measurement points and READ windows. When the local Pulse adoption manifest is present, replay all eight accepted groups on both grids.
 
-- 简单实现、局部修改、保护无关工作；不自动恢复已清理方案。Python 3.11+，遵守Ruff，循环闭包绑定变量，等长并行遍历用 `zip(..., strict=True)`。
-- 代码修改后运行 `uv run pytest`、`uvx --from ruff==0.16.10 ruff check .`、`uvx --from ruff==0.16.10 ruff format --check .`。缓存权限异常可用 `uv --cache-dir /tmp/rram-uv-cache run --no-sync pytest`。
-- 物理/求解器修改检查公式极限、守恒、冷却、状态边界/连续性及步长/容差收敛；同测点同窗口比较，区分拟合、数值对照、独立验证，不放宽判据掩盖失败。
-- 有效策略更新README，待办写TODO，失败写DEBUG_HISTORY；本文件只留核心约束。生成副本/缓存不提交，`.gitignore`仅白名单跟踪必要成果。Git操作须用户授权，提交不自动授权推送/发布。
+## Data and Accepted Results
+
+Preserve raw CSVs and treat accepted results listed in the README as read-only unless explicitly asked to update them. Write candidate runs to separate directories under `tmp/`. Check actual destinations before running calibration or simulation. The legacy Pulse `fit-batch` command writes to and cleans `outputs/pulse/`. The independent LTP script writes to `outputs/ltp_ltd_simulate/`.
+
+## Commits and Pull Requests
+
+Use concise, action-oriented commit subjects. Recent history includes both plain subjects and prefixes such as `feat:`, `fix:`, and `refactor:`. In pull requests, summarize the change and its motivation, report verification, and link relevant issues. For changes that affect calibration or simulation, identify the affected experiment and include comparison metrics or plots where helpful.

@@ -126,6 +126,9 @@ class Parameters:
     temperature_limit_k: float = 3000.0
     # 数值/适用性保护，非论文参数。解超过该温度时报错，不以截温掩盖失效。
 
+    radial_field_scale: float = 1.0
+    # 候选扩展：仅增强间隙闭合后扩径所用的场，原子尺度仍为分母下限。
+
     def __post_init__(self):
         """拒绝非物理输入；0 热阻/串联电阻分别用于关闭自热/接触压降。"""
         nonnegative = {"thermal_k_w", "series_ohm", "conduction_ev"}
@@ -505,6 +508,10 @@ def switching_rates(
         limiting = min(candidates, key=candidates.get)
         dx = candidates[limiting] if state.x_m < p.thickness_m else 0.0
         return Rates(dx, 0, hop, release, recombine, limiting)
+    if state.x_m == 0 and p.radial_field_scale != 1:
+        field = abs(op.internal_v) / max(
+            state.x0_m / p.radial_field_scale, p.atomic_step_m
+        )
     activation = p.attempt_hz * math.exp(
         min(
             0.0,

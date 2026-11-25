@@ -132,6 +132,13 @@ def prepare(
                 if hires
                 else ["time_s", "voltage_v", "current_a"]
             )
+            converted = hires and reader.fieldnames == [
+                "time_s",
+                "voltage_v",
+                "measured_a",
+            ]
+            if converted:
+                expected_fields = reader.fieldnames
             if reader.fieldnames != expected_fields:
                 raise ValueError(f"{source}: 列名不符")
             rows = list(reader)
@@ -139,8 +146,12 @@ def prepare(
         if not np.all(np.isfinite(array)):
             raise ValueError(f"{source}: NaN/Inf")
         ts, info = rebuild_time([r["time_s"] for r in rows], allow_reset=hires)
-        v = array[:, 1] - array[:, 2] if hires else array[:, 1]
-        current = array[:, 2] / 50 if hires else -array[:, 2]
+        if converted:
+            v, current = array[:, 1], array[:, 2]
+        elif hires:
+            v, current = array[:, 1] - array[:, 2], array[:, 2] / 50
+        else:
+            v, current = array[:, 1], -array[:, 2]
         width = int(source.stem.split("_")[2].removesuffix("ns"))
         instrument = "hires" if hires else "b1530"
         prepared_name = f"{width}ns_{instrument}_prepared.csv"
@@ -164,8 +175,7 @@ def prepare(
                     "voltage_v",
                     "current_a",
                     "source_time_s",
-                    "source_vforce_v" if hires else "source_voltage_v",
-                    "source_vsense_v" if hires else "source_current_a",
+                    *(f"source_{column}" for column in expected_fields[1:]),
                 ]
             )
             writer.writerows(
@@ -175,6 +185,7 @@ def prepare(
             name=source.name,
             prepared_file=prepared_name,
             source_sha256=source_hash,
+            source_columns=expected_fields,
             rows=len(rows),
             instrument=instrument,
             programming_width_ns=width,
@@ -1760,7 +1771,8 @@ def plot_result(data, fitted, output, *, filename=None, zoom_peaks=False):
         for ax, name, start in zip(
             axes[2:], ("SET", "RESET"), (0.0, 2e-6), strict=True
         ):
-            mask = _phase_mask(data, (start, start + (data.width_ns + 80) * 1e-9))
+            stop = start + min(500, data.width_ns + 80) * 1e-9
+            mask = (data.time_s >= start) & (data.time_s <= stop)
             x = (data.time_s[mask] - start) * 1e9
             ax.plot(x, data.current_a[mask] * 1e3, ".", ms=2, label="Measured")
             ax.plot(x, fitted[mask] * 1e3, lw=1, label="Aligned transient model")
@@ -1907,7 +1919,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["prepare", "fit", "fit-batch", "validate"],
+        choices=["prepare", "fit", "fit-batch", "validate", "edge-joint"],
     )
     parser.add_argument("--device", choices=["b1530", "hires", "all"], default="hires")
     parser.add_argument("--max-nfev", type=int, default=20)
@@ -1945,6 +1957,19 @@ def main(argv=None):
         help="从现有 fit_config.json 最终坐标继续联合细化",
     )
     parser.add_argument("--input", default="data/pulse")
+    parser.add_argument("--dc-reference", type=Path)
+    parser.add_argument("--previous-candidates", type=Path)
+    parser.add_argument("--edge-seed-report", type=Path)
+    parser.add_argument(
+        "--edge-objective",
+        choices=["standard", "fall-aware", "weighted-mse", "read-first"],
+        default="standard",
+    )
+    parser.add_argument(
+        "--set-variant",
+        choices=["baseline", "relaxed", "radial-field", "variable-cap"],
+        default="baseline",
+    )
     parser.add_argument("--output", default="outputs/pulse")
     parser.add_argument("--batch-config", help="fit-batch 使用的逐曲线拟合与采纳清单")
     parser.add_argument("--report", default="configs/pulse_reproduction_report.json")
@@ -1960,6 +1985,12 @@ def main(argv=None):
         help="初态 HRS 电导软约束目标（µS），默认85",
     )
     args = parser.parse_args(argv)
+    if args.command == "edge-joint":
+        from fit_pulse_joint import run
+
+        if args.dc_reference is None or args.output == "outputs/pulse":
+            parser.error("edge-joint 需要 --dc-reference 和独立的 --output")
+        return run(args)
     if args.resume and args.seed_config:
         parser.error("--resume 与 --seed-config 不能同时使用")
     if args.command == "fit-batch":
@@ -2064,4 +2095,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -31,11 +31,11 @@ Python 3.11+，依赖由 `pyproject.toml` 和 `uv.lock` 管理，使用 `uv sync
 | 几何 | `thickness_m`、`filament_max_m`、`seed_diameter_m`（m） | 氧化层厚度、残余细丝直径/有效直径上界、合法直径下界 |
 | 原子尺度 | `atomic_step_m`（m）、`attempt_hz`（Hz）、`charge_number`（无量纲） | 跳跃步长、速率前因子、氧离子电荷数绝对值 |
 | 反应能垒 | `generation_ev`、`hopping_ev`、`release_ev`、`recombination_ev`（eV） | 空位生成、离子迁移、电极释放及复合弛豫；影响SET/RESET动力学 |
-| 场增强与扩径 | `generation_alpha_m`、`hopping_alpha_m`、`radial_shell_m`（m）；`release_gamma`（无量纲） | 生成/迁移的场致能垒降低、径向生成尺度、电压增强的离子释放 |
+| 场增强与扩径 | `generation_alpha_m`、`hopping_alpha_m`、`radial_shell_m`（m）；`release_gamma`、`radial_field_scale`（无量纲） | 生成/迁移的场致能垒降低、径向生成尺度、电压增强的离子释放；`radial_field_scale`（默认 1）为候选扩展，仅增强闭合后扩径的局部场 |
 | 金属传导 | `conductivity_s_m`（S/m）、`conduction_ev`（eV） | 电导率前因子及温度依赖；公式为 `σ=σ0 exp(E_AC/(kBT))`，指数为正号 |
 | 间隙hopping传导 | `hopping_density_a_m2`（A/m²）、`hopping_length_m`（m）、`hopping_voltage_v`（V） | `J=J0 exp(−x/x_T) sinh(V_gap/V_T)`；电流还需乘有效面积 |
-| 热 | `ambient_k`（K）、`thermal_k_w`（K/W）、`thermal_time_s`（s） | 环境温度、有效热阻及热弛豫时间；时间常数为零时采用准静态热近似 |
-| 电路 | `series_ohm`、`parallel_ohm`（Ω）、`pad_capacitance_f`（F） | 外部总串联电阻、可选并联漏电阻、端子有效电容；并联电阻为None表示开路 |
+| 热 | `ambient_k`（K）、`thermal_k_w`（K/W）；`TransientOptions.thermal_time_s`（s） | 环境温度、有效热阻及热弛豫时间；时间常数为零时采用准静态热近似 |
+| 电路 | `series_ohm`、`parallel_ohm`（Ω）；`TransientOptions.pad_capacitance_f`（F） | 外部总串联电阻、可选并联漏电阻、端子有效电容；并联电阻为None表示开路 |
 | 方向与保护 | `set_polarity`、`temperature_limit_k`（K） | SET极性约定及数值/适用性温度保护 |
 | 测量响应 | Pulse保存配置中的响应时间、观测延迟、积分时间等 | 描述测量通道，对应观测模型 |
 
@@ -64,7 +64,7 @@ Python 3.11+，依赖由 `pyproject.toml` 和 `uv.lock` 管理，使用 `uv sync
 | 任务 | 目标与优化方法 |
 |---|---|
 | DC | 有界最小二乘；线性电流与有符号asinh残差按窗口组合。分阶段配方依次校准HRS传导、SET动力学、LRS传导、RESET动力学及条件联合目标，可使用初值筛选和差分进化全局搜索。对正值参数采用对数坐标，SET可用参考场有效能垒坐标减轻退化；精确设置见配置 |
-| Pulse | 每条HiRes独立进行有界least-squares；波形目标按READ→RESET→SET优化，窄脉冲峰值目标先约束READ再强调SET/RESET峰值。使用按参数边界跨度定义的有限差分Jacobian；保留先前目标的接受规则，拒绝退化候选。初态电导、通道响应、电容与延迟可有软约束 |
+| Pulse | 当前统一流程为 `fit_pulse.py edge-joint --joint-config configs/pulse_variable_cap_unified.json`（`--set-variant variable-cap` + `--edge-objective read-edge-first`）：全部八组共用 20 维可变直径电热模型与有界 `least_squares`（按参数边界跨度定义的有限差分 Jacobian，每组 `max_nfev=60`）；先由 SET/RESET 上升沿估计并固定统一电流时移，再以**消除 HRS READ 末端读穿跳变与保证响应波形正确**为最优先——`read` 阶段（最多 30 次评价）联合约束 LRS/HRS 均值、4 段 HRS / 2 段 LRS 子窗均值、线性 HRS 波形、>10% 包络超调罚项、HRS 间隙连续稳定项、四段 READ 上升/下降沿及 100 µS 初态电导软约束；仅当双网格 HRS 包络超调 `≤ +20%` 且两项 READ 均值均在 ±5% 内才进入 `refine` 细化写入峰（超界回退）。另保留 `read-first`/`standard`/`fall-aware`/`weighted-mse` 对照目标及旧 `fit`/`fit-batch` 流程 |
 | LTP/LTD | 每组独立有界least-squares，soft-L1损失、`f_scale=0.1`；筛选暖启动及多种初始直径后联合优化。完整积分所有周期，仅压缩READ残差：每阶段最多20个趋势窗口，并约束首末和早期READ |
 
 LTP/LTD当前配方每组最多20次函数评价，`ftol=0.03`、`xtol=1e-4`、`diff_step=0.001`、`x_scale=jac`。DC/Pulse采用各自保存配方与预算。优化器success或达到评价上限只说明数值终止状态。
@@ -79,19 +79,21 @@ uvx --from ruff==0.16.10 ruff check .
 uvx --from ruff==0.16.10 ruff format --check .
 ```
 
-新运行写入仓库下独立的 `tmp/` 候选目录。当前工作区可用以下命令重放带符号 DC 候选，或从已采纳 Pulse 参数启动新的 20 ns 拟合。
+新运行写入仓库下独立的 `tmp/` 候选目录（`edge-joint` 强制要求 `--output` 位于 `tmp/` 下）。当前工作区可用以下命令重放带符号 DC 候选，或基于固定统一配置复现全部八组（或单组）Pulse 拟合：
 
 ```bash
 uv run python fit_dc.py simulate tmp/dc-signed-IB6kHo/results/config_used.json \
   --output tmp/dc-replay
-uv run python fit_pulse.py edge-joint --edge-objective read-first \
-  --input data --dataset pulse_iv_20ns_HiRes.csv \
-  --dc-reference output/pulse/dc_reference_parameters.json \
-  --edge-seed-report output/pulse/20ns_hires/report.json \
-  --max-nfev 45 --output tmp/pulse-candidate
+uv run python fit_pulse.py edge-joint \
+  --joint-config configs/pulse_variable_cap_unified.json \
+  --input data --output tmp/pulse-candidate
+uv run python fit_pulse.py edge-joint \
+  --joint-config configs/pulse_variable_cap_unified.json \
+  --input data --dataset pulse_iv_500ns_HiRes.csv \
+  --output tmp/pulse-500ns-candidate
 ```
 
-LTP/LTD 拟合通过 `fit_ltp.py --unified --output tmp/ltp-candidate` 启动。入口从 `data/ltp_ltd/` 读取 CSV，本地平铺的测量文件需按该布局在运行目录准备。旧 Pulse `fit-batch` 会写入和清理 `outputs/pulse/`，独立 LTP 重放入口使用固定的 `outputs/ltp_ltd_simulate/`。执行前核对实际写入路径。
+LTP/LTD 拟合通过 `fit_ltp.py --unified --output tmp/ltp-candidate` 启动。入口从 `data/ltp_ltd/` 读取 CSV，本地平铺的测量文件需按该布局在运行目录准备。注意 `.gitignore` 忽略 `output/` 与 `tmp/`，但**不忽略** `outputs/`；`fit_dc.py demo` 默认写入 `outputs/demo`，旧 Pulse `fit-batch` 会写入和清理 `outputs/pulse/`，`fit_ltp.py` 默认写入 `outputs/ltp_ltd_hires/`，独立 LTP 重放入口固定写入 `outputs/ltp_ltd_simulate/`，执行前请核对实际写入路径。
 
 ## 4. 仓库目录和功能
 
@@ -101,10 +103,10 @@ LTP/LTD 拟合通过 `fit_ltp.py --unified --output tmp/ltp-candidate` 启动。
 |---|---|---|
 | `rram_model.py` | 共同器件方程、DC/瞬态前向求解器；由其他脚本调用 | 无独立默认输出，支撑全部仿真 |
 | `fit_dc.py` | `simulate`固定参数仿真、`fit`校准、`validate`数值细化、`demo`合成示例 | 带符号 DC 候选位于 `tmp/dc-signed-IB6kHo/`；新任务通过 `--output` 导出结果 |
-| `fit_pulse.py` | `prepare` 转换数据，`edge-joint` 运行当前候选校准，`fit`、`fit-batch` 和 `validate` 支持旧流程 | 当前候选写入 `tmp/`，已采纳结果见第 5 节 |
-| `fit_pulse_joint.py` | HiRes 上升沿对齐、READ 优先目标、候选筛选与双网格复核 | 由 `fit_pulse.py edge-joint` 调用 |
-| `fit_ltp.py` | 准备100/1 ns数据，重建驱动、连续校准、数值对照及汇总 | 默认写入 `outputs/ltp_ltd_hires/`；新候选使用独立 `--output` |
-| `simulate_ltp_independent.py` | 读取各组LTP最终参数，按缩短协议预测x/w/G/T及周期峰温，并细化对照 | 固定写入 `outputs/ltp_ltd_simulate/`；读取 `outputs/ltp_ltd_hires/` |
+| `fit_pulse.py` | `prepare` 转换数据，`edge-joint` 运行当前候选校准，`fit`、`fit-batch` 和 `validate` 支持旧流程；默认 `--input data/pulse`（平铺目录需传 `--input data`） | 当前候选写入 `tmp/`，已采纳结果见第 5 节 |
+| `fit_pulse_joint.py` | HiRes 上升沿对齐、READ 优先与对照目标、SET 变体、候选筛选与双网格复核；强制输出位于 `tmp/` | 由 `fit_pulse.py edge-joint` 调用 |
+| `fit_ltp.py` | 准备 100/1 ns 数据，重建驱动、连续校准、数值对照及汇总 | 默认写入 `outputs/ltp_ltd_hires/`；新候选使用独立 `--output tmp/...` |
+| `simulate_ltp_independent.py` | 读取 100/1 ns LTP 最终参数，按缩短协议（10/1000 周期每阶段）预测 x/w/G/T 及周期峰温，并细化对照 | 固定写入 `outputs/ltp_ltd_simulate/`；读取 `outputs/ltp_ltd_hires/` |
 | `tests/test_model.py` | 器件公式、物理极限及基础求解 | 只产生测试报告/缓存 |
 | `tests/test_fit.py` | DC 数据、优化和 CLI | 同上 |
 | `tests/test_transient.py` | 瞬态、电热/电容、Pulse数据与采纳Pulse重放 | 同上 |
@@ -115,33 +117,36 @@ LTP/LTD 拟合通过 `fit_ltp.py --unified --output tmp/ltp-candidate` 启动。
 
 ### 4.2 输入、配置与说明文件
 
-`data/` 存放输入数据，常见文件含义如下，具体以各目录实际内容为准。
+`data/`、`output/`、`tmp/` 与 `*.pdf` 由 `.gitignore` 忽略，仅保存于本地工作区。常见文件含义如下，具体以各目录实际内容为准。
 
 | 路径 | 类型与用途 |
 |---|---|
-| `data/dc_iv_cycle1.csv` | DC原始输入，404点扫描 |
-| `data/pulse_iv_*_HiRes.csv` | 八组单周期原始输入 |
-| `configs/dc_cycle1_balanced.json` | DC校准配方 |
-| `configs/accepted_pulse_fits.json` | 旧 Pulse 批次配方，也提供当前拟合的各脉宽积分网格 |
+| `data/dc_iv_cycle1.csv` | DC 原始输入，含表头，404 点扫描 |
+| `data/pulse_iv_*_HiRes.csv` | 八组单周期 HiRes 原始输入（1/2/5/10/20/100/200/500 ns），含表头，每组 25,000 点 |
+| `data/ltp_ltd_100ns.csv`、`data/ltp_ltd_1ns.csv` | 两组多脉冲 LTP/LTD 原始输入（无表头三列） |
+| `configs/dc_cycle1_balanced.json` | DC 分阶段校准配方（配置内数据集路径为 `../data/dc/prepared/cycle1_prepared.csv`，直接运行前需按需准备或调整路径） |
+| `configs/pulse_variable_cap_unified.json` | 当前 Pulse 统一校准固定配置（`variable-cap` + `read-edge-first`，拟合前声明全部八组的初值坐标、上下界与积分网格） |
+| `configs/accepted_pulse_fits.json` | 旧 Pulse 批次配方，也提供未指定 `--joint-config` 时 `edge-joint` 的各脉宽积分网格 |
 | `configs/pulse_reproduction_report.json` | 旧 Pulse 批次重放记录 |
-| `configs/ltp_ltd_hires.json` | 两组LTP自含暖启动及热/电容选项 |
+| `configs/ltp_ltd_hires.json` | 100/1 ns 两组 LTP 自含暖启动及热/电容选项 |
 | `MODEL_NOTES.md` | 模型公式、假设和适用范围 |
 | `AGENTS.md`、`DEBUG_HISTORY.log` | 贡献约定与历史调试记录 |
 | `pyproject.toml`、`uv.lock` | Python依赖及测试/Ruff配置 |
 
 DC使用SET过程1mA限流，RESET过程不限流。
 HiRes和ltp-ltd统一使用已扣除50 Ω压降、不限流。
-DC和HiRes三列数据分别为时间，RRAM两端电压差，RRAM响应电流。
-ltp-ltd三列数据分别为时间，force电压和sense电压。RRAM电压和电流分别计算为 `V = Vforce - Vsense`, `I = Vsense / 50 Ω`
+DC（`time_s,terminal_v,measured_a`）和 HiRes（`time_s,voltage_v,measured_a`）三列数据分别为时间、RRAM 两端电压差、RRAM 响应电流。
+ltp-ltd 无表头三列数据分别为时间、force 电压和 sense 电压；RRAM 电压和电流分别计算为 `V = Vforce - Vsense`，`I = Vsense / 50 Ω`。
 
 ### 4.3 输出文件含义
 
-`output/` 保存已采纳结果，例如 `output/pulse/100ns_hires/`。新候选和实验对照写入独立的 `tmp/` 子目录。全量测试会在本地采纳清单存在时重放八组 Pulse，并核对原始数据校验值和双网格预测。
+`output/` 保存本地已采纳结果，例如 `output/pulse/100ns_hires/`，汇总清单见 `output/pulse/accepted_manifest.json`，DC 参考参数见 `output/pulse/dc_reference_parameters.json`。新候选和实验对照写入独立的 `tmp/` 子目录。全量测试会在本地采纳清单存在时重放八组 Pulse，并核对原始数据校验值和双网格预测。
 
 | 文件 | 含义 |
 |---|---|
 | `parameters.json`、`initial_state.json`、`transient_options.json` | 器件参数、初态、热/电容选项；有些任务将这些合并在运行配置中 |
-| `config_used.json`、`fit_config.json` | 自含运行/校准配置、输入来源、求解或观测设置及最终坐标 |
+| `config_used.json`、`fit_config.json`、`initial_coordinates.json` | 自含运行/校准配置、输入来源、求解或观测设置及初始/最终坐标 |
+| `alignment.json` | `edge-joint` 由 SET/RESET 上升沿估计的固定电流时移与残余时差审计 |
 | `prediction.csv` | 与实测点对应的预测，或逐READ的x/w/G/T预测，列定义见文件头 |
 | `trajectory.csv` | 完整协议的连续输出节点与状态 |
 | `report.json`、`summary.json`、`summary.md` | 拟合误差、终止原因、参数来源、接受/数值检查或跨组汇总 |
@@ -150,12 +155,23 @@ ltp-ltd三列数据分别为时间，force电压和sense电压。RRAM电压和�
 | `seed_screen.json` | 初始直径候选及其目标代价 |
 | `comparison.png`、`fit.png`、`states.png` | 曲线比较、READ拟合或状态图 |
 
-## 5. 已采纳的 Pulse READ 优先拟合（2026-11-25）
+## 5. 已采纳的 Pulse 统一可变直径拟合（2026-11-27）
 
-八组 HiRes Pulse 的已采纳结果保存在 [`output/pulse/`](output/pulse/summary.md)。[采纳清单](output/pulse/accepted_manifest.json) 记录各组结果、源数据 SHA-256、参考参数和候选来源。每组包含参数 JSON、拟合配置、对比图、实测与预测电流 CSV、状态轨迹、对齐审计和数值细化报告。11 个初值分支仍可在 [候选快照](tmp/pulse_read_first_candidate_2026-11-25/summary.md) 查阅。
+八组 HiRes Pulse 的已采纳结果保存在本地工作区 [`output/pulse/`](output/pulse/summary.md)（已列入 `.gitignore`）。[采纳清单](output/pulse/accepted_manifest.json) 记录各组结果、源数据 SHA-256、固定配置校验值、代码校验值与参考参数。每组包含参数 JSON、自含拟合配置、初始坐标、对比图、实测与预测电流 CSV、状态轨迹、上升沿对齐审计和数值细化报告。
 
-本批拟合入口为 `fit_pulse.py edge-joint --edge-objective read-first`。每组用 SET/RESET 上升沿估计一个固定电流时移，沿用带符号 DC 参数作参考。先拟合两个 READ 平台的平均电流，只有原网格与减半网格上的两项误差都在 ±5% 内，才允许保留写入峰和 READ 波形的细化结果。100 ns 采用可调直径上限扩展，其余组采用固定 5 nm 上限。详细目标、模型假设和对照过程见 [`DEBUG_HISTORY.log`](DEBUG_HISTORY.log)。
+本批全部八组严格使用同一套模型（`variable-cap` 20 维可变直径）、求解器、优化算法与 HRS 形状优先目标函数（`read-edge-first`），统一复现入口为 `fit_pulse.py edge-joint --joint-config configs/pulse_variable_cap_unified.json --input data --output tmp/<run>`。各组固定初值与参数上下界在拟合前写入 [`configs/pulse_variable_cap_unified.json`](configs/pulse_variable_cap_unified.json)（其中 500 ns 放宽 `filament_max_nm` 上界至 15 nm，其余为 8 nm）。详细物理诊断（500/20 ns 读扰动跳变机理）、目标函数演进与初值筛选过程见 [`DEBUG_HISTORY.log`](DEBUG_HISTORY.log)。
 
-六组通过双 READ 均值门槛，500 ns 和 20 ns 未通过。200 ns 和 10 ns 的四项幅值误差均在 ±5% 内。八组 HRS READ 包络均超出 ±10%，本批已采纳结果仍有局部波形偏差。
+| 脉宽 | LRS READ | HRS READ | SET 峰 | RESET 峰 | 双网格 READ | LRS / HRS 包络 | 全量 RMSE (µA) | $w_0$ / $w_{\max}$ / $s_r$ | HRS 闭合 |
+|---|---:|---:|---:|---:|---|---:|---:|---|---|
+| 500 ns | −0.04% | +0.16% | −4.41% | +13.43% | 是 | −5.3% / −26.4% | 117.2 | 1.69 / 5.71 nm / 1.19 | 无 |
+| 200 ns | +0.00% | −0.31% | −0.81% | −0.73% | 是 | +11.9% / −30.7% | 66.1 | 2.48 / 5.00 nm / 1.00 | 无 |
+| 100 ns | +1.14% | −1.72% | −17.27% | +1.20% | 是 | −18.6% / −44.9% | 63.6 | 1.69 / 5.67 nm / 1.08 | 无 |
+| 20 ns | +0.35% | −0.05% | −11.20% | +1.79% | 是 | −7.9% / −4.9% | 69.2 | 3.55 / 5.08 nm / 1.61 | 无 |
+| 10 ns | −0.60% | +0.00% | −4.21% | +4.10% | 是 | −4.9% / +25.5% | 67.7 | 2.51 / 5.00 nm / 1.06 | 3.315 µs |
+| 5 ns | +0.08% | −0.29% | −33.58% | +12.90% | 是 | −7.9% / −17.7% | 45.2 | 3.06 / 5.00 nm / 1.00 | 无 |
+| 2 ns | +4.00% | −1.27% | −14.67% | +10.60% | 是 | −19.4% / −14.7% | 37.8 | 1.63 / 5.00 nm / 1.01 | 3.000 µs |
+| 1 ns | +4.02% | −2.61% | −8.87% | +2.38% | 是 | +10.1% / −13.1% | 32.8 | 2.47 / 5.04 nm / 1.00 | 3.000 µs |
 
-`configs/accepted_pulse_fits.json` 与 `configs/pulse_reproduction_report.json` 保留旧批次配方和记录。本批已采纳结果以 `output/pulse/accepted_manifest.json` 为准。
+**全部八组（8/8）通过双网格 READ ±5% 门槛**，其中 `500 ns` 与 `20 ns` 彻底消除了此前 HRS READ 末端的假 SET 读穿跳变（`20 ns` 两段 READ 包络均进入 ±10%），`200 ns` 与 `10 ns` 的四项幅值误差均在 ±5% 内。除 `20 ns` 外，其余组的 HRS READ 包络或写入峰值仍有一定局部波形残差，各组参数属于脉宽条件校准值。
+
+`configs/accepted_pulse_fits.json` 与 `configs/pulse_reproduction_report.json` 保留旧批次配方和记录。本批已采纳结果以 `output/pulse/accepted_manifest.json` 及 `configs/pulse_variable_cap_unified.json` 为准。

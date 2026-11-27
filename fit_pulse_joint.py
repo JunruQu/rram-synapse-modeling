@@ -13,6 +13,12 @@ import fit_pulse as pulse
 from rram_model import KB_EV, ModelError, Parameters, State
 
 WIDTHS = (500, 200, 100, 20, 10, 5, 2, 1)
+READ_EDGE_WINDOWS = (
+    ("lrs_rise", (1.00e-6, 1.10e-6)),
+    ("lrs_fall", (1.50e-6, 1.62e-6)),
+    ("hrs_rise", (3.00e-6, 3.10e-6)),
+    ("hrs_fall", (3.50e-6, 3.62e-6)),
+)
 COORDINATE_NAMES = [
     *pulse.NAMES,
     "hopping_ev",
@@ -114,7 +120,89 @@ def read_priority_key(metrics):
     return (read > 0.05, read if read > 0.05 else candidate_key(metrics)[1], read)
 
 
-def set_coordinates(variant, low, high, reference, state):
+def read_edge_residual(data, predicted):
+    blocks = []
+    for _, window in READ_EDGE_WINDOWS:
+        mask = pulse._phase_mask(data, window)
+        blocks.append(
+            pulse._asinh_residual(data.current_a[mask], predicted[mask])
+            / math.sqrt(mask.sum())
+        )
+    return np.concatenate(blocks)
+
+
+def read_edge_rmse(data, predicted):
+    result = {}
+    for name, window in READ_EDGE_WINDOWS:
+        mask = pulse._phase_mask(data, window)
+        result[name] = float(
+            np.sqrt(np.mean((predicted[mask] - data.current_a[mask]) ** 2))
+        )
+    return result
+
+
+def read_subwindow_residuals(data, predicted):
+    """Split LRS/HRS READ plateaus into sub-windows to block low-then-jump mean cancellation."""
+    windows = (
+        (1.10e-6, 1.30e-6),
+        (1.30e-6, 1.50e-6),
+        (3.10e-6, 3.20e-6),
+        (3.20e-6, 3.30e-6),
+        (3.30e-6, 3.40e-6),
+        (3.40e-6, 3.50e-6),
+    )
+    errors = []
+    for window in windows:
+        mask = pulse._phase_mask(data, window)
+        target = float(np.mean(data.current_a[mask]))
+        scale = max(abs(target), 1e-6)
+        errors.append((float(np.mean(predicted[mask])) - target) / scale)
+    return np.asarray(errors)
+
+
+def hrs_linear_waveform_residual(data, predicted):
+    """Linear relative waveform residual across HRS READ so large false-SET jumps are not compressed."""
+    mask = pulse._phase_mask(data, (3.00e-6, 3.62e-6))
+    plateau = pulse._phase_mask(data, pulse.READ_WINDOWS[1])
+    scale = max(abs(float(np.mean(data.current_a[plateau]))), 1e-5)
+    return (predicted[mask] - data.current_a[mask]) / (scale * math.sqrt(mask.sum()))
+
+
+def hrs_gap_drop_penalty(sim):
+    """Smooth fractional gap-loss metric during HRS READ to push false-SET closure out of the window."""
+    times = np.asarray(sim.time_s)
+    mask = (times >= 3.00e-6) & (times <= 3.62e-6)
+    if not np.any(mask):
+        return 0.0
+    gaps = np.array([state.x_m for state in sim.states])[mask]
+    start_gap = float(gaps[0])
+    if start_gap <= 0:
+        return 1.0
+    loss = np.maximum(0.0, (start_gap - gaps) / max(start_gap, 1e-12))
+    return float(np.mean(loss) + 0.5 * np.max(loss))
+
+
+def read_shape_priority_key(metrics):
+    coarse, fine = metrics, metrics["numerical"]
+    hrs_overshoot = max(
+        max(0.0, coarse["envelope_errors"][1]),
+        max(0.0, fine["envelope_errors"][1]),
+    )
+    read = max(
+        abs(value)
+        for result in (coarse["relative_errors"], fine["relative_errors"])
+        for value in result[:2]
+    )
+    return (
+        hrs_overshoot > 0.20,
+        read > 0.05,
+        hrs_overshoot if hrs_overshoot > 0.20 else 0.0,
+        read if read > 0.05 else candidate_key(metrics)[1],
+        hrs_overshoot,
+    )
+
+
+def set_coordinates(variant, low, high, reference, state, filament_max_upper_nm=8.0):
     names = COORDINATE_NAMES.copy()
     lower, upper, defaults = [], [], []
     if variant != "baseline":
@@ -129,9 +217,11 @@ def set_coordinates(variant, low, high, reference, state):
         upper.append(4)
         defaults.append(1)
     if variant == "variable-cap":
+        if filament_max_upper_nm <= 5:
+            raise ValueError("filament_max_upper_nm 必须大于 5 nm")
         names.append("filament_max_nm")
         lower.append(5)
-        upper.append(8)
+        upper.append(filament_max_upper_nm)
         defaults.append(reference.filament_max_m * 1e9)
     return names, np.r_[low, lower], np.r_[high, upper], defaults
 
@@ -274,7 +364,29 @@ def mse_regions(data, shapes, write_rows):
     return regions
 
 
-def fit_source(source, args, reference, grid):
+def load_joint_config(path):
+    config = json.loads(Path(path).read_text())
+    names = config["coordinate_names"]
+    by_source = {}
+    for entry in config["fits"]:
+        low = np.asarray(entry["lower"], dtype=float)
+        high = np.asarray(entry["upper"], dtype=float)
+        init = np.asarray(entry["initial_coordinates"], dtype=float)
+        if not (len(names) == len(low) == len(high) == len(init)):
+            raise ValueError(f"{entry['source']}: 坐标与边界长度不一致")
+        if not (
+            np.all(np.isfinite(low))
+            and np.all(np.isfinite(high))
+            and np.all(np.isfinite(init))
+        ):
+            raise ValueError(f"{entry['source']}: 坐标或边界含非有限值")
+        if np.any(low >= high) or np.any(init < low) or np.any(init > high):
+            raise ValueError(f"{entry['source']}: 初值越界或上下界非法")
+        by_source[entry["source"]] = entry
+    return config, by_source
+
+
+def fit_source(source, args, reference, grid, config_entry=None):
     out = Path(args.output) / source.removesuffix(".csv")
     (data,), _ = pulse.prepare(args.input, out / "input", [source])
     alignment = edge_alignment(data)
@@ -285,58 +397,72 @@ def fit_source(source, args, reference, grid):
     low[7:9], high[7:9] = [3, 4], [8, 12]
     state = State(0.15e-9, 2.5e-9, 1e-9)
     names, low, high, defaults = set_coordinates(
-        args.set_variant, low, high, reference, state
+        args.set_variant,
+        low,
+        high,
+        reference,
+        state,
+        getattr(args, "filament_max_upper_nm", 8.0),
     )
-    initial = np.clip(np.r_[dc_coordinates(reference), defaults], low, high)
-    initial[14] = pulse._initial_gap_seed(initial[:16], reference, state, 100e-6)
-    seeds = {"dc": initial}
-    seed_sources = {"dc": str(args.dc_reference)}
-    previous_report = (
-        args.previous_candidates / source.removesuffix(".csv") / "report.json"
-        if args.previous_candidates is not None
-        else None
-    )
-    if args.edge_seed_report is not None:
-        z = np.asarray(
-            json.loads(args.edge_seed_report.read_text())["final_coordinates"]
+    if config_entry is not None:
+        low = np.asarray(config_entry["lower"], dtype=float)
+        high = np.asarray(config_entry["upper"], dtype=float)
+        z = np.asarray(config_entry["initial_coordinates"], dtype=float)
+        if z.shape != low.shape or z.shape != (len(names),):
+            raise ValueError("配置文件坐标维度与当前模型变体不匹配")
+        seeds = {"config": z}
+        seed_sources = {"config": str(args.joint_config)}
+    else:
+        initial = np.clip(np.r_[dc_coordinates(reference), defaults], low, high)
+        initial[14] = pulse._initial_gap_seed(initial[:16], reference, state, 100e-6)
+        seeds = {"dc": initial}
+        seed_sources = {"dc": str(args.dc_reference)}
+        previous_report = (
+            args.previous_candidates / source.removesuffix(".csv") / "report.json"
+            if args.previous_candidates is not None
+            else None
         )
-        if z.shape != low.shape or np.any(z < low) or np.any(z > high):
-            raise ValueError("指定的候选初值与当前模型边界不兼容")
-        seeds = {"paired": z}
-        seed_sources = {"paired": str(args.edge_seed_report)}
-    elif previous_report is not None and previous_report.is_file():
-        saved = json.loads(previous_report.read_text())
-        selected = saved["selected"]
-        z = saved["candidates"][selected]["final_coordinates"]
-        seeds["previous"] = np.clip(np.r_[z[:16], defaults], low, high)
-        seed_sources["previous"] = str(
-            previous_report.parent / selected / "report.json"
-        )
-    elif args.previous_candidates is not None:
-        group = f"{data.width_ns}ns_hires"
-        paths = [args.previous_candidates / group / "fit_config.json"]
-        paths.extend(
-            args.previous_candidates / branch / group / "fit_config.json"
-            for branch in ("retry", "continuation")
-        )
-        reports = []
-        for path in paths:
-            if path.is_file():
-                report = json.loads(path.with_name("report.json").read_text())
-                stats = report["statistics"][0]
-                errors = np.abs(stats["read_mean_relative_error"])
-                peaks = [
-                    abs(p["relative_error"]) for p in stats["pulse_peaks"].values()
-                ]
-                read = float(max(errors))
-                reports.append(
-                    ((read > 0.05, max(peaks) if read <= 0.05 else read), path)
-                )
-        if reports:
-            previous = min(reports)[1]
-            z = np.asarray(json.loads(previous.read_text())["final_coordinates"])
+        if args.edge_seed_report is not None:
+            z = np.asarray(
+                json.loads(args.edge_seed_report.read_text())["final_coordinates"]
+            )
+            if z.shape != low.shape or np.any(z < low) or np.any(z > high):
+                raise ValueError("指定的候选初值与当前模型边界不兼容")
+            seeds = {"paired": z}
+            seed_sources = {"paired": str(args.edge_seed_report)}
+        elif previous_report is not None and previous_report.is_file():
+            saved = json.loads(previous_report.read_text())
+            selected = saved["selected"]
+            z = saved["candidates"][selected]["final_coordinates"]
             seeds["previous"] = np.clip(np.r_[z[:16], defaults], low, high)
-            seed_sources["previous"] = str(previous)
+            seed_sources["previous"] = str(
+                previous_report.parent / selected / "report.json"
+            )
+        elif args.previous_candidates is not None:
+            group = f"{data.width_ns}ns_hires"
+            paths = [args.previous_candidates / group / "fit_config.json"]
+            paths.extend(
+                args.previous_candidates / branch / group / "fit_config.json"
+                for branch in ("retry", "continuation")
+            )
+            reports = []
+            for path in paths:
+                if path.is_file():
+                    report = json.loads(path.with_name("report.json").read_text())
+                    stats = report["statistics"][0]
+                    errors = np.abs(stats["read_mean_relative_error"])
+                    peaks = [
+                        abs(p["relative_error"]) for p in stats["pulse_peaks"].values()
+                    ]
+                    read = float(max(errors))
+                    reports.append(
+                        ((read > 0.05, max(peaks) if read <= 0.05 else read), path)
+                    )
+            if reports:
+                previous = min(reports)[1]
+                z = np.asarray(json.loads(previous.read_text())["final_coordinates"])
+                seeds["previous"] = np.clip(np.r_[z[:16], defaults], low, high)
+                seed_sources["previous"] = str(previous)
 
     measured = data.current_a
     windows = write_windows(data)
@@ -380,13 +506,26 @@ def fit_source(source, args, reference, grid):
         return errors, rows
 
     def residual(z, stage=None):
-        y, _, _ = predict(z, grid)
+        y, sim, _ = predict(z, grid)
         errors, _ = measures(y)
         params, initial_state = set_inputs(z, reference, state)
         conductance = pulse._initial_conductance_residual(
             z[:16], params, initial_state, 100e-6
         )
         if stage == "read":
+            if args.edge_objective == "read-edge-first":
+                envelope = pulse._read_pulse_envelope_errors(data, y)
+                overshoot = np.maximum(envelope - 0.10, 0.0)
+                return np.r_[
+                    errors[:2] / 0.02,
+                    read_subwindow_residuals(data, y) / 0.02,
+                    overshoot / 0.02,
+                    np.array([25.0 * hrs_gap_drop_penalty(sim)]),
+                    4.0 * hrs_linear_waveform_residual(data, y) / 0.05,
+                    3.0 * pulse._read_waveform_residual(data, y),
+                    5.0 * read_edge_residual(data, y),
+                    0.1 * conductance,
+                ]
             return np.r_[
                 errors[:2] / 0.01,
                 0.1 * conductance,
@@ -394,6 +533,21 @@ def fit_source(source, args, reference, grid):
             ]
         if stage == "refine":
             guard = np.maximum(np.abs(errors[:2]) - 0.04, 0)
+            if args.edge_objective == "read-edge-first":
+                envelope = pulse._read_pulse_envelope_errors(data, y)
+                overshoot = np.maximum(envelope - 0.10, 0.0)
+                return np.r_[
+                    errors[:2] / 0.05,
+                    40 * guard / 0.05,
+                    read_subwindow_residuals(data, y) / 0.03,
+                    overshoot / 0.02,
+                    np.array([25.0 * hrs_gap_drop_penalty(sim)]),
+                    4.0 * hrs_linear_waveform_residual(data, y) / 0.05,
+                    errors[2:] / 0.05,
+                    0.5 * conductance,
+                    3.0 * pulse._read_waveform_residual(data, y),
+                    5.0 * read_edge_residual(data, y),
+                ]
             return np.r_[
                 errors[:2] / 0.05,
                 40 * guard / 0.05,
@@ -460,6 +614,7 @@ def fit_source(source, args, reference, grid):
         lrs_voltage = float(np.mean(data.voltage_v[lrs]))
         return dict(
             write_shape_metrics=write_shape_metrics(data.time_s, measured, y, shapes),
+            read_edge_rmse_a=read_edge_rmse(data, y),
             region_rmse={
                 name: dict(
                     rows=len(rows),
@@ -510,6 +665,16 @@ def fit_source(source, args, reference, grid):
             for value in result["relative_errors"][:2]
         )
 
+    def hrs_overshoot_quality(evaluation):
+        return max(max(0.0, result["envelope_errors"][1]) for result in evaluation[-2:])
+
+    def stage_rank(evaluation):
+        if args.edge_objective == "read-edge-first":
+            ov = hrs_overshoot_quality(evaluation)
+            rq = read_quality(evaluation)
+            return (ov > 0.20, rq > 0.05, ov if ov > 0.20 else 0.0, rq, ov)
+        return (read_quality(evaluation),)
+
     candidates = {}
     failures = {}
     for name, z in seeds.items():
@@ -517,11 +682,11 @@ def fit_source(source, args, reference, grid):
         folder.mkdir(exist_ok=True)
         try:
             stages = []
-            if args.edge_objective == "read-first":
+            if args.edge_objective in ("read-first", "read-edge-first"):
                 first = optimize(z, min(30, args.max_nfev), "read")
                 chosen = ("initial", z, evaluate(z))
                 stage = ("read", first.x, evaluate(first.x))
-                if read_quality(stage[2]) <= read_quality(chosen[2]):
+                if stage_rank(stage[2]) <= stage_rank(chosen[2]):
                     chosen = stage
                 stages.append(
                     dict(
@@ -529,16 +694,30 @@ def fit_source(source, args, reference, grid):
                         nfev=first.nfev,
                         message=first.message,
                         read_max_error=read_quality(stage[2]),
+                        hrs_overshoot=hrs_overshoot_quality(stage[2]),
                     )
                 )
                 remaining = args.max_nfev - first.nfev
                 if remaining > 0:
-                    refine = read_quality(chosen[2]) <= 0.05
+                    if args.edge_objective == "read-edge-first":
+                        refine = (
+                            read_quality(chosen[2]) <= 0.05
+                            and hrs_overshoot_quality(chosen[2]) <= 0.20
+                        )
+                    else:
+                        refine = read_quality(chosen[2]) <= 0.05
                     label = "refine" if refine else "read"
                     second = optimize(chosen[1], remaining, label)
                     stage = (label, second.x, evaluate(second.x))
                     quality = read_quality(stage[2])
-                    accepted = quality <= (0.05 if refine else read_quality(chosen[2]))
+                    overshoot_q = hrs_overshoot_quality(stage[2])
+                    if refine:
+                        accepted = quality <= 0.05 and (
+                            args.edge_objective != "read-edge-first"
+                            or overshoot_q <= 0.20
+                        )
+                    else:
+                        accepted = stage_rank(stage[2]) <= stage_rank(chosen[2])
                     if accepted:
                         chosen = stage
                     stages.append(
@@ -547,12 +726,16 @@ def fit_source(source, args, reference, grid):
                             nfev=second.nfev,
                             message=second.message,
                             read_max_error=quality,
+                            hrs_overshoot=overshoot_q,
                             accepted=accepted,
                         )
                     )
                 selected_stage, coordinates, evaluation = chosen
                 nfev = sum(item["nfev"] for item in stages)
-                success = read_quality(evaluation) <= 0.05
+                success = read_quality(evaluation) <= 0.05 and (
+                    args.edge_objective != "read-edge-first"
+                    or hrs_overshoot_quality(evaluation) <= 0.20
+                )
                 message = stages[-1]["message"]
             else:
                 result = optimize(z, args.max_nfev)
@@ -655,7 +838,12 @@ def fit_source(source, args, reference, grid):
         hashlib.sha256((Path(args.input) / source).read_bytes()).hexdigest()
         == data.source_sha256
     )
-    rank = read_priority_key if args.edge_objective == "read-first" else candidate_key
+    if args.edge_objective == "read-edge-first":
+        rank = read_shape_priority_key
+    elif args.edge_objective == "read-first":
+        rank = read_priority_key
+    else:
+        rank = candidate_key
     selected = min(candidates, key=lambda name: rank(candidates[name]))
     pulse.save_json(
         out / "report.json",
@@ -674,19 +862,40 @@ def fit_source(source, args, reference, grid):
 
 
 def run(args):
-    reference = Parameters(**json.loads(args.dc_reference.read_text()))
-    manifest = json.loads(
-        (Path(__file__).parent / "configs/accepted_pulse_fits.json").read_text()
-    )
-    grids = {row["source"]: row["optimizer_grid_ns"] * 1e-9 for row in manifest["fits"]}
-    sources = args.dataset or [f"pulse_iv_{width}ns_HiRes.csv" for width in WIDTHS]
+    config_by_source = {}
+    if getattr(args, "joint_config", None) is not None:
+        config, config_by_source = load_joint_config(args.joint_config)
+        args.edge_objective = config["edge_objective"]
+        args.set_variant = config["set_variant"]
+        args.max_nfev = int(config["max_nfev"])
+        dc_ref_path = args.dc_reference or Path(config["dc_reference"])
+        reference = Parameters(**json.loads(dc_ref_path.read_text()))
+        grids = {
+            row["source"]: row["optimizer_grid_ns"] * 1e-9 for row in config["fits"]
+        }
+        sources = args.dataset or [row["source"] for row in config["fits"]]
+    else:
+        reference = Parameters(**json.loads(args.dc_reference.read_text()))
+        manifest = json.loads(
+            (Path(__file__).parent / "configs/accepted_pulse_fits.json").read_text()
+        )
+        grids = {
+            row["source"]: row["optimizer_grid_ns"] * 1e-9 for row in manifest["fits"]
+        }
+        sources = args.dataset or [f"pulse_iv_{width}ns_HiRes.csv" for width in WIDTHS]
     root = Path(args.output)
     if not root.resolve().is_relative_to((Path(__file__).parent / "tmp").resolve()):
         raise ValueError("edge-joint 候选输出必须位于仓库 tmp/")
     failed = False
     for source in sources:
         try:
-            fit_source(source, args, reference, grids[source])
+            fit_source(
+                source,
+                args,
+                reference,
+                grids[source],
+                config_entry=config_by_source.get(source),
+            )
         except (ValueError, ModelError, OSError, KeyError, OverflowError) as exc:
             failed = True
             print(f"{source}: {exc}", flush=True)

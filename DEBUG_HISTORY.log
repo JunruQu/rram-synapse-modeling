@@ -374,3 +374,29 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 将八个 READ 优先候选原样复制到 `output/pulse/<脉宽>ns_hires/`，以 `output/pulse/accepted_manifest.json` 记录采纳、来源、实测文件 SHA-256 和各组误差。复制参数 JSON、对比图、逐点预测 CSV、状态轨迹、报告、输入审计及上升沿对齐记录，并从已有产物整理自含拟合配置和数值细化 JSON。校对八组各 25,000 行、原始数据校验值及五类核心产物与候选的逐文件校验值。归档工作未重新优化；仍保留原报告中的 READ、峰值和包络偏差。原候选和旧批次配方保留。
 
 采纳重放验证：使用各组导出的 fit_config.json 和固定器件参数，在原网格和减半网格逐点重放。八组两套预测均与归档 CSV 一致（绝对容差 1e-15 A）。
+
+
+## 2026-11-27 HiRes Pulse 统一可变直径与 HRS 形状优先校准（8/8 采纳）
+
+### 1. 动机与 HRS READ 末端跳变物理诊断
+
+- 在 2026-11-25 采纳基线中，仅 `100 ns` 启用了 `variable-cap` 可变直径变体，其余七组为固定 5 nm 上限（`baseline`），且 `500 ns` 与 `20 ns` 未通过双网格 READ ±5% 门槛并在 HRS READ 末端（约 `3.38–3.41 µs`）出现大幅异常跳变（HRS 包络分别达 `+94.8%` 与 `+121.6%`）。
+- 直接将八组扩展至 `variable-cap` 并沿用旧 `read-first` 目标（`from_accepted` 与 `from_dc` 双分支对照）后，`1/2/5/10/200 ns` 有小幅改善，但 `500 ns` 与 `20 ns` 仍困在原局部极小，说明仅靠放开直径参数不足以跳出假解。
+- 逐点轨迹诊断（`trajectory.csv` + `switching_rates`）确认该跳变的物理机理为**正向 `+0.4 V` 读电压引发的读扰动 / 假 SET 闭合（read-disturb false SET）**，而非热失控（`3.0 µs` 处已冷却至 `300 K`，闭合前温升仅 `3–6 K`）：
+  - `500 ns` 与 `20 ns` 提取的非线性电压尺度 $V_T \approx 0.92\text{–}0.99\text{ V}$（贴近 1 V 上界），在 `0.4 V` 读压下为凑出实测 HRS 电流被迫维持过窄的 RESET 间隙（`0.32–0.38 nm`）；叠加偏大的 $\alpha_a = 0.75\text{ nm}$ 后，局部读电场达 `0.97–0.98 GV/m`，将有效生成势垒 $E_{a,\text{eff}} = E_a - Z\alpha_a E$ 压低至 `0.47–0.49 eV`，在 `500 ns` 读窗内触发间隙缩小正反馈并在 `3.38–3.41 µs` 雪崩闭合；
+  - 原 `read-first` 第一阶段仅以 `3.10–3.50 µs` 均值为主导（波形权重 `0.1`），允许“前段偏低 + 末段跳变拉高”互相抵消均值误差。
+
+### 2. 代码、目标函数与统一配置改动
+
+- 器件物理方程 `rram_model.py` 与积分求解器**未改动**；仅在校准与 CLI 层（`fit_pulse.py`、`fit_pulse_joint.py`）新增：
+  1. `--edge-objective read-edge-first`（原有 `read-first` 保留不变）：以消除 HRS READ 跳变与保证响应电流形状正确为最优先，包含 4 段 HRS / 2 段 LRS 平台子窗口均值残差（`read_subwindow_residuals`）、线性 HRS 波形残差（`hrs_linear_waveform_residual`）、超过 `+10%` 的包络超调罚项、HRS 读窗内连续间隙相对收缩罚项（`hrs_gap_drop_penalty`）、以及四段 READ 上升/下降沿残差（`lrs_rise: 1.00–1.10 µs`、`lrs_fall: 1.50–1.62 µs`、`hrs_rise: 3.00–3.10 µs`、`hrs_fall: 3.50–3.62 µs`）；阶段门控与排序 `read_shape_priority_key` 将双网格 HRS 超调 `≤ +20%` 置于第一优先级。
+  2. `--filament-max-upper-nm`（默认 `8.0 nm`）：允许为特定脉宽在配置中独立放宽残余细丝直径上限。
+  3. `--joint-config <json>`（`load_joint_config`）：统一配置驱动入口，拟合前统一校验全部八组的初值坐标与上下界，运行时全部八组严格复用同一模型（`variable-cap`）、求解器、优化器与目标函数（`read-edge-first`，`max_nfev=60`）。
+- 固定统一配置落盘于 `configs/pulse_variable_cap_unified.json`；`tests/test_pulse_joint.py` 新增 3 项单元测试覆盖 READ 边沿残差/RMSE、形状优先排序与统一配置边界校验。
+
+### 3. 500 ns / 20 ns 初值筛选与八组统一采纳结果
+
+- `20 ns` 改用无跳变的 `5 ns` `variable-cap` 解起步，在新目标下直接消除 HRS 跳变并达到 `LRS +0.35% / HRS −0.05%`、`LRS/HRS 包络 −7.9% / −4.9%`、`hrs_fall` 边沿 RMSE 由 `219.0` 降至 `10.8 µA`。
+- `500 ns` 实测 HRS 电流约 `108.9 µA`（约为 `100 ns` 的 2.9 倍）。通过 48 组前向物理初值网格筛选（围绕低自热 Basin B 提高 $J_0$、降低 $V_T$ 并保留 `x_init = 0.335 nm`）与 4 组并行优化，最终 `opt_B_J1.2_VT0.30` 初值在统一配置下实现无 HRS 跳变且 `LRS −0.04% / HRS +0.16% / SET −4.41% / RESET +13.43%`，全量 RMSE 由 `227.7` 降至 `117.2 µA`，`hrs_fall` RMSE 由 `142.9` 降至 `9.2 µA`。
+- 统一 CLI `uv run python fit_pulse.py edge-joint --joint-config configs/pulse_variable_cap_unified.json --input data --output tmp/<run>` 完整复现全部八组，**8/8 通过双网格 READ ±5% 门槛**，原样归档替换 `output/pulse/` 并更新 `output/pulse/accepted_manifest.json` 与 `output/pulse/summary.md`。
+- 清理 `tmp/` 下本次及历史已归档的 Pulse 试错目录，仅保留 `tmp/dc-signed-IB6kHo/`（DC 参考候选）。全量验证：`uv run pytest -q`（79 passed, 36 subtests passed，含新采纳八组 `output/pulse/` 逐点双网格重放，容差 `1e-12 A`）、`ruff check .` 与 `ruff format --check .` 全部通过。

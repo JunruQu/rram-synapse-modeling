@@ -1958,17 +1958,30 @@ def main(argv=None):
     )
     parser.add_argument("--input", default="data/pulse")
     parser.add_argument("--dc-reference", type=Path)
+    parser.add_argument("--joint-config", type=Path)
     parser.add_argument("--previous-candidates", type=Path)
     parser.add_argument("--edge-seed-report", type=Path)
     parser.add_argument(
         "--edge-objective",
-        choices=["standard", "fall-aware", "weighted-mse", "read-first"],
+        choices=[
+            "standard",
+            "fall-aware",
+            "weighted-mse",
+            "read-first",
+            "read-edge-first",
+        ],
         default="standard",
     )
     parser.add_argument(
         "--set-variant",
         choices=["baseline", "relaxed", "radial-field", "variable-cap"],
         default="baseline",
+    )
+    parser.add_argument(
+        "--filament-max-upper-nm",
+        type=float,
+        default=8.0,
+        help="variable-cap 中残余细丝直径上限 filament_max_nm 的搜索上界（nm），默认 8.0",
     )
     parser.add_argument("--output", default="outputs/pulse")
     parser.add_argument("--batch-config", help="fit-batch 使用的逐曲线拟合与采纳清单")
@@ -1988,8 +2001,12 @@ def main(argv=None):
     if args.command == "edge-joint":
         from fit_pulse_joint import run
 
-        if args.dc_reference is None or args.output == "outputs/pulse":
-            parser.error("edge-joint 需要 --dc-reference 和独立的 --output")
+        if (
+            args.joint_config is None and args.dc_reference is None
+        ) or args.output == "outputs/pulse":
+            parser.error(
+                "edge-joint 需要 --joint-config 或 --dc-reference，以及独立的 --output"
+            )
         return run(args)
     if args.resume and args.seed_config:
         parser.error("--resume 与 --seed-config 不能同时使用")

@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -124,3 +126,64 @@ def test_read_priority_requires_both_read_means_on_both_grids():
     read_match = report([0.04, -0.03, 0.20, -0.2], [0.04, -0.05, 0.2, -0.2])
     peak_match = report([0.01, -0.049, 0, 0], [0.01, -0.051, 0, 0])
     assert read_priority_key(read_match) < read_priority_key(peak_match)
+
+
+def test_read_edge_residual_and_rmse_cover_all_four_edges():
+    from fit_pulse_joint import read_edge_residual, read_edge_rmse
+
+    t = np.linspace(0, 4e-6, 4001)
+    measured = np.zeros_like(t)
+    predicted = measured.copy()
+    predicted[(t >= 3.50e-6) & (t <= 3.62e-6)] = 1e-4
+    data = PulseData("edges", t, np.zeros_like(t), measured, 100, "hires", 0)
+    res = read_edge_residual(data, predicted)
+    assert np.all(np.isfinite(res))
+    assert np.linalg.norm(res) > 0
+    rmse = read_edge_rmse(data, predicted)
+    assert set(rmse) == {"lrs_rise", "lrs_fall", "hrs_rise", "hrs_fall"}
+    assert rmse["lrs_rise"] == 0
+    assert rmse["hrs_fall"] == pytest.approx(1e-4)
+
+
+def test_read_shape_priority_prefers_jump_free_hrs():
+    from fit_pulse_joint import read_shape_priority_key
+
+    def report(errors, env):
+        return dict(
+            relative_errors=errors,
+            envelope_errors=env,
+            passed=False,
+            numerical=dict(relative_errors=errors, envelope_errors=env, passed=False),
+        )
+
+    jump_free = report([0.04, -0.04, 0.15, -0.15], [0.08, 0.05])
+    jumping_mean_ok = report([0.01, 0.001, 0.02, 0.02], [0.05, 0.95])
+    assert read_shape_priority_key(jump_free) < read_shape_priority_key(jumping_mean_ok)
+
+
+def test_load_joint_config_validates_bounds(tmp_path):
+    from fit_pulse_joint import load_joint_config
+
+    cfg = tmp_path / "joint.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "edge_objective": "read-edge-first",
+                "set_variant": "variable-cap",
+                "max_nfev": 45,
+                "dc_reference": "output/pulse/dc_reference_parameters.json",
+                "coordinate_names": ["a", "b"],
+                "fits": [
+                    {
+                        "source": "pulse_iv_10ns_HiRes.csv",
+                        "optimizer_grid_ns": 0.5,
+                        "lower": [0.0, 1.0],
+                        "upper": [1.0, 2.0],
+                        "initial_coordinates": [0.5, 2.5],
+                    }
+                ],
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="越界"):
+        load_joint_config(cfg)

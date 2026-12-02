@@ -121,3 +121,100 @@ def test_unified_cli_runs_two_independent_fits(tmp_path, monkeypatch):
     assert [call[0] for call in calls] == [100, 1]
     for call in calls:
         assert call[2:] == (20,)
+
+
+def test_asymmetric_measured_drive_and_rtn_robust_residual(tmp_path):
+    from fit_ltp import (
+        UNIFIED_COORDINATE_NAMES,
+        decode_ltp_unified,
+        extract_pulse_physics,
+        load_ltp_config,
+        prepare,
+        read_curve_residual,
+    )
+    from rram_model import Parameters, State, TransientOptions, simulate_transient
+
+    # Build a synthetic 3-cycle (2 SET + 1 RESET) high-res file
+    t = np.arange(0, 6e-6, 10e-9)
+    vf = np.zeros_like(t)
+    vs = np.zeros_like(t)
+    for k, amp in enumerate((0.92, 0.92, -1.23)):
+        t0 = k * 2e-6
+        wr = (t >= t0 + 10e-9) & (t <= t0 + 90e-9)
+        rd = (t >= t0 + 1.05e-6) & (t <= t0 + 1.55e-6)
+        vf[wr] = amp
+        vs[wr] = 0.02 * np.sign(amp)
+        vf[rd] = -0.386
+        vs[rd] = -0.008
+    np.savetxt(
+        tmp_path / "ltp_ltd_100ns.csv", np.column_stack((t, vf, vs)), delimiter=","
+    )
+    _, g, td, vd = prepare(
+        100,
+        tmp_path / "out",
+        input_dir=tmp_path,
+        write_mode="measured",
+        set_cycles=2,
+        reset_cycles=1,
+    )
+    assert len(g) == 3
+    assert np.all(np.diff(td) > 0)
+    assert np.max(vd) > 0.8 and np.min(vd) < -1.1
+
+    # Single RTN glitch at last SET point should not move median endpoint anchor
+    obs = np.r_[np.linspace(1e-4, 7e-4, 30), np.linspace(7e-4, 2e-4, 30)]
+    obs_glitch = obs.copy()
+    obs_glitch[29] = 4e-4
+    r_clean = read_curve_residual(obs, obs, 30)
+    r_glitch = read_curve_residual(obs, obs_glitch, 30)
+    assert np.allclose(r_clean, 0.0)
+    # Only the single-point residual at index 29 should respond; robust endpoint stays 0
+    assert abs(r_glitch[29]) > 0
+    assert np.allclose(r_glitch[60:], 0.0)
+    # With clean_mask excluding the glitch point, entire residual stays 0
+    cm = np.ones(60, dtype=bool)
+    cm[29] = False
+    assert np.allclose(read_curve_residual(obs, obs_glitch, 30, clean_mask=cm), 0.0)
+
+    # Config bounds validation
+    bad_cfg = tmp_path / "bad_ltp.json"
+    bad_cfg.write_text(
+        __import__("json").dumps(
+            {
+                "coordinate_names": UNIFIED_COORDINATE_NAMES,
+                "fits": [
+                    {
+                        "width_ns": 100,
+                        "lower": [0.0] * len(UNIFIED_COORDINATE_NAMES),
+                        "upper": [1.0] * len(UNIFIED_COORDINATE_NAMES),
+                        "initial_coordinates": [2.0] * len(UNIFIED_COORDINATE_NAMES),
+                    }
+                ],
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="越界"):
+        load_ltp_config(bad_cfg)
+
+    # Physical state invariants on extract_pulse_physics
+    z = [0.0, 0.0, 0.3, 0.5, 1.5, 6.0, 2.0, 0.5, 1.0, 1.0, 1.2, 0.4, 0.6, 1.0]
+    par, init = decode_ltp_unified(z, Parameters(), State())
+    res = simulate_transient(
+        td,
+        vd,
+        init,
+        par,
+        TransientOptions(thermal_time_s=20e-9),
+        rtol=1e-3,
+        max_step_s=50e-9,
+    )
+    phys, drift = extract_pulse_physics(td, vd, res, par, 3)
+    assert phys.shape == (3, 8)
+    assert np.all((phys[:, 1] >= 0) & (phys[:, 1] <= phys[:, 2] + 1e-12))
+    assert np.all(
+        (phys[:, 3] >= par.seed_diameter_m * 1e9 - 1e-9)
+        & (phys[:, 3] <= phys[:, 4] + 1e-9)
+    )
+    assert np.all(phys[:, 6] >= phys[:, 5] - 1e-6)
+    assert np.all(phys[:, 5] >= par.ambient_k - 1e-6)
+    assert len(drift) == 3

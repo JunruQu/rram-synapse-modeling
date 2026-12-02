@@ -400,3 +400,34 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 - `500 ns` 实测 HRS 电流约 `108.9 µA`（约为 `100 ns` 的 2.9 倍）。通过 48 组前向物理初值网格筛选（围绕低自热 Basin B 提高 $J_0$、降低 $V_T$ 并保留 `x_init = 0.335 nm`）与 4 组并行优化，最终 `opt_B_J1.2_VT0.30` 初值在统一配置下实现无 HRS 跳变且 `LRS −0.04% / HRS +0.16% / SET −4.41% / RESET +13.43%`，全量 RMSE 由 `227.7` 降至 `117.2 µA`，`hrs_fall` RMSE 由 `142.9` 降至 `9.2 µA`。
 - 统一 CLI `uv run python fit_pulse.py edge-joint --joint-config configs/pulse_variable_cap_unified.json --input data --output tmp/<run>` 完整复现全部八组，**8/8 通过双网格 READ ±5% 门槛**，原样归档替换 `output/pulse/` 并更新 `output/pulse/accepted_manifest.json` 与 `output/pulse/summary.md`。
 - 清理 `tmp/` 下本次及历史已归档的 Pulse 试错目录，仅保留 `tmp/dc-signed-IB6kHo/`（DC 参考候选）。全量验证：`uv run pytest -q`（79 passed, 36 subtests passed，含新采纳八组 `output/pulse/` 逐点双网格重放，容差 `1e-12 A`）、`ruff check .` 与 `ruff format --check .` 全部通过。
+
+
+## 2026-12-01 至 2026-12-02：LTP/LTD 统一逐脉冲 READ 校准、1 ns 非线性度诊断与采纳归档
+
+### 1. 原始数据更新审计与驱动重建假设
+
+- 用户修正并更新了本地平铺原始 CSV（`data/ltp_ltd_100ns.csv` SHA-256 `22092cdb6de17734...`，262,500 行，`dt = 0.160 ns`；`data/ltp_ltd_1ns.csv` SHA-256 `66aa0ed33421dff6...`，2,500,000 行，`dt = 1.600 ns`）。审计确认：
+  - `100 ns` 为非对称 **11 SET**（`+0.91..0.95 V`）+ **10 RESET**（`−1.23 V`），READ `−0.386 V`（`Vdut ≈ −0.375 V`），高分辨直接采到完整写入边沿与平顶；故新增 `reconstruct_measured_drive()` 按实测 `Vdut = Vforce − Vsense` 保形驱动。
+  - `1 ns` 为 **1000 SET**（`+1.21..1.25 V`）+ **1000 RESET**（`−1.26..−1.33 V`），READ `−0.379 V`（`Vdut ≈ −0.371 V`）；因 `dt = 1.6 ns` 对 `1 ns` 写入欠采样，新增 `reconstruct_nominal_drive()` 在写入段使用标称 `+1.2/−1.3 V` 梯形扣除插值实测 `Vsense`、READ 段直接采用实测 `Vdut`。
+  - `1 ns` 实测 READ 序列含约 40 个单周期向下 RTN 瞬时跌落（偏离同阶段 11 点局部中位数 `> 50 µS`，含 `P = 1000` 处的 `414.8 µS` 瞬跌而相邻周期为 `680–697 µS`）；清洁数据点自身脉冲间噪声下限为 `nRMSE = 1.99%`、`med_rel = 1.30%`。
+
+### 2. 初轮 14 维 `variable-cap` 统一校准（`tmp/ltp_unified_2026-12-01`）
+
+- 借鉴单周期 Pulse 经验，不修改 `rram_model.py` 方程，在 `fit_ltp.py` 中实现 14 维 `variable-cap` 统一参数化（`decode_ltp_unified`）、`--joint-config` 统一配置入口、`extract_pulse_physics()`（逐脉冲提取 `G, x, x0, w, w0, T_read, T_peak, T_end`，修复周期末边界索引 `−1e-12 s` 防止误踩下一周期写入节点导致 `T_end` 假尖峰）与多级减半步长/容差收敛校验。
+- `100 ns` 通过前向初值筛选发现“第 1 脉冲保留窄间隙（`0.696 nm`）、第 2 脉冲闭合后逐脉冲扩径”的凹型饱和初值，初轮即得 `clean_nRMSE = 12.27%`、`med_rel = 6.29%`、零触边且一级数值收敛通过。
+- `1 ns` 初轮（`soft_l1` + 旧窄界 `E_r ≥ 0.40 eV`、`log_Rth ≥ −1.0`、`E_i ≤ 1.8 eV`）得 `clean_nRMSE = 3.96%`、`med_rel = 3.93%`，但目视 `fit.png` 发现模型曲线非线性度明显大于实测：LTD 实测中点弯曲度 `−14.3%`，模型达 **`−24.1%`**（偏差 `9.8 pp`）且末段上翘至 `227 µS`（实测 `~189 µS`）。
+
+### 3. 1 ns 非线性度过大的物理诊断与四分支探索（`tmp/ltp_1ns_linear_2026-12-02`）
+
+- 在 `fit_ltp.py` 新增分阶段 11 点局部中位窗 RTN 毛刺检测（`_detect_rtn_glitches`，短序列 `< 20` 点自动跳过以免误伤 `100 ns` 首跳）、`clean_mask` 清洁点残差与多百分位锚点（`15%/25%/50%/75%/90%/97%` + 端态）、可配置 `loss="linear"`（L2）以及 `report.json` 中的 `nonlinearity`（`ltp/ltd` 中点弯曲度）审计；同时放宽 `1 ns` 物理参数上下界（`filament_max_nm` 至 `15 nm`、`release_ev` 至 `5.0 eV`、`release_gamma` 至 `2.0`、`recombination_ev` 下探至 `0.25 eV`、`log_Rth` 下探至 `−3.5`）。
+- 四组受控分支逐步锁定无折点全局平滑解：
+  1. **`BranchA`（沿用初轮高热阻起点 + 清洁点 L2 + 宽界）**：`clean_nRMSE = 3.63%`，但仍滞留于高热阻（`R_th = 199.4 kK/W`、`T_peak = 463 K`）复合控速盆地（`E_r = 0.608 eV`），LTD 冷却 ~30 K 导致 `dx/dP` 衰减 3 倍，LTD 弯曲度仍为 **`−23.9%`**。证明仅改损失函数与放宽边界无法自动跨出局部盆地。
+  2. **`BranchB`（低热阻 `R_th = 28.5 kK/W` + 高电压辅助 `release` `E_i = 3.83 eV, γ = 1.37, E_r = 0.287 eV`）**：成功将 LTD 弯曲度拉至 `−15.3%`、末态贴合 `194 µS`；但因 `log_J0 = −0.10` 偏高使终态 `x_end = 0.591 nm > atomic_step_m (0.25 nm)`，在 `P = 1660` 处跨越 `rram_model.py` 中 `min(1, x/a)` 亚原子接触闭合角点产生明显折痕（`clean_nRMSE = 4.80%`）。
+  3. **`BranchC`（压低 `J0` 并抬高 `w_init`/`w_max` 寻找无折点区）**：`med_rel` 降至 `2.89%`，但因初值处 `γ = 1.00` 对 LTD 过度线性化，优化器将 `x_init` 推至 `0.999 nm` 制造 `P = 66` 闭合跳变并仍使 `x_end = 0.433 nm > 0.25 nm`。
+  4. **`BranchD` → `BranchD2`（沿恒定释放速率流形 $E_i - Z\gamma U \approx \text{const}$ 筛选内点初值：`R_th = 45.0 kK/W`、`E_i = 2.05 eV`、`γ = 0.624`、`E_r = 0.30 eV`、`log_J0 = −1.65`、`V_T = 0.582 V`、`w_init = 1.89 nm`、`w_0 = 13.94 nm`）**：彻底消除首段跳变与 `x = 0.25 nm` 折点（全程 `x: 0.006 → 0.000 → 0.102 nm < 0.25 nm`），实现 **`clean_nRMSE = 3.05%`**（接近 `1.99%` 实测噪声下限）、**`med_rel = 2.82%`**、**`clean_MARE = 3.49%`**、LTP 弯曲度 **`+11.3%`**（实测 `+10.7%`）、LTD 弯曲度 **`−13.3%`**（实测 `−14.3%`）、首脉冲偏差仅 `+3.0 µS`，一级数值收敛通过（`max_ratio = 0.217`）。
+
+### 4. 统一配方复现、采纳归档与清理验证
+
+- 将最终配方固化入 `configs/ltp_ltd_unified.json`，单命令 `fit_ltp.py --joint-config configs/ltp_ltd_unified.json --input data --output tmp/ltp_unified_2026-12-02` 完整复现两组：`100 ns` 同步提升至 `clean_nRMSE = 10.50%`、`med_rel = 5.93%`（零触边、`max_ratio = 0.191`）；`1 ns` 逐位复现 `clean_nRMSE = 3.05%`、`med_rel = 2.82%`（`max_ratio = 0.217`）。
+- 按用户要求将本轮两组结果采纳归档至 `output/ltp_ltd/`（省略冗余 420 MB `prepared.csv` 副本，新增 `output/ltp_ltd/accepted_manifest.json` 登记数据/配置/代码 SHA-256 与物理状态指标），增量更新 `README.md` 与 `DEBUG_HISTORY.log`，并清理 `tmp/` 下全部 6 个 LTP/LTD 试错目录（释放约 4.5 GB，保留 `tmp/dc-signed-IB6kHo/` DC 参考候选）。
+- 复盘两阶段（Pulse + LTP/LTD）成功经验：不轻易修改核心物理方程，优先通过波形/轨迹物理机理定位假解根因（读扰动假 SET、热阻复合过弯、亚原子分段角点）→ 设计与视觉形态一致的反抵消目标函数 → 沿物理控速流形做低成本前向网格筛盆地 → 有界局部精修 → 固定参数减半步长/容差收敛校验 → 统一 JSON 配置与 SHA-256 清单归档。

@@ -9,12 +9,16 @@ from dataclasses import replace
 from pathlib import Path
 
 from fit_dc import (
+    UNIFIED_DC_COORDINATE_NAMES,
     Dataset,
     create_demo,
+    decode_dc_unified,
     export_results,
+    fit_dc_unified,
     fit_parameters,
     load_config,
     load_csv,
+    load_dc_unified_config,
     main,
     objective_blocks,
     predict,
@@ -113,6 +117,45 @@ class DataTests(unittest.TestCase):
             dynamic.write_text(json.dumps(config), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "mode"):
                 load_config(dynamic)
+
+    def test_csv_supports_raw_dc_terminal_measured_headers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "raw_dc.csv"
+            path.write_text(
+                "\ufefftime_s,terminal_v,measured_a\n0,0,0\n0.0005,0.2,4e-6\n0.001,0.4,1e-5\n",
+                encoding="utf-8",
+            )
+            voltage, current, times = load_csv(path, dynamic=True)
+            self.assertEqual(voltage, [0.0, 0.2, 0.4])
+            self.assertEqual(current, [0.0, 4e-6, 1e-5])
+            self.assertEqual(times, [0.0, 0.0005, 0.001])
+
+    def test_unified_dc_config_validation_and_cli_tmp_guard(self):
+        cfg_path = Path("configs/dc_cycle1_unified.json")
+        raw, ref, base_state = load_dc_unified_config(cfg_path)
+        self.assertEqual(raw["coordinate_names"], UNIFIED_DC_COORDINATE_NAMES)
+        params, state = decode_dc_unified(raw["initial_coordinates"], ref, base_state)
+        state.validate(params)
+        self.assertEqual(state.x_m, state.x0_m)
+        with tempfile.TemporaryDirectory() as directory:
+            bad = Path(directory) / "bad_unified.json"
+            broken = dict(raw)
+            broken["initial_coordinates"] = list(raw["initial_coordinates"])
+            broken["initial_coordinates"][0] = raw["upper"][0] + 1.0
+            bad.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "超出边界"):
+                load_dc_unified_config(bad)
+            code = main(
+                [
+                    "unified",
+                    "--joint-config",
+                    str(cfg_path),
+                    "--output",
+                    str(Path(directory) / "outside_tmp"),
+                    "--no-plot",
+                ]
+            )
+            self.assertEqual(code, 1)
 
     def test_simulation_cli(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -321,6 +364,70 @@ class CalibrationTests(unittest.TestCase):
                 [dataset],
                 {"parameters": {"generation_ev": {"initial": 1.2, "bounds": [2, 1]}}},
             )
+
+    def test_unified_dc_fit_exports_audit_validation_and_replay(self):
+        raw, ref, base_state = load_dc_unified_config("configs/dc_cycle1_unified.json")
+        truth_params, truth_state = decode_dc_unified(
+            raw["initial_coordinates"], ref, base_state
+        )
+        times = [k * 0.0005 for k in range(21)]
+        volts = [k * 0.04 for k in range(21)]
+        trace = simulate_dc(
+            times,
+            volts,
+            truth_state,
+            truth_params,
+            compliance_a=1e-3,
+            compliance_mode="set",
+            rtol=1e-4,
+            atol_m=1e-14,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            csv_path = root / "synth_dc.csv"
+            lines = ["time_s,terminal_v,measured_a"]
+            for tv, vv, pt in zip(times, volts, trace.points, strict=True):
+                lines.append(f"{tv},{vv},{pt.current_a}")
+            csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            cfg = dict(raw)
+            cfg["source"] = "synth_dc.csv"
+            cfg["solver"] = {"rtol": 1e-4, "atol_m": 1e-14}
+            cfg["residual_blocks"] = [
+                {
+                    "name": "full_cycle",
+                    "dataset": "Measured cycle 1",
+                    "start": 0,
+                    "stop": len(times),
+                    "residual": "asinh",
+                    "current_scale_a": 1e-6,
+                    "weight": 1.0,
+                }
+            ]
+            cfg["diagnostic_blocks"] = []
+            cfg["max_nfev"] = 2
+            cfg_path = root / "unified.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            out_dir = root / "out"
+            _, summary = fit_dc_unified(
+                cfg_path, out_dir, input_dir=root, max_nfev_override=2, plot=False
+            )
+            self.assertTrue(summary["convergence_pass"])
+            self.assertEqual(summary["mode"], "unified_variable_cap")
+            for fname in (
+                "parameters.json",
+                "initial_state.json",
+                "fit_config.json",
+                "config_used.json",
+                "audit.json",
+                "prediction.csv",
+                "report.json",
+                "numerical_validation.json",
+                "summary.md",
+            ):
+                self.assertTrue((out_dir / fname).is_file(), fname)
+            replay_cfg, replay_p, replay_ds = load_config(out_dir / "config_used.json")
+            replay_pts, _ = predict(replay_p, replay_ds[0], replay_cfg.get("solver"))
+            self.assertEqual(len(replay_pts), len(times))
 
 
 if __name__ == "__main__":

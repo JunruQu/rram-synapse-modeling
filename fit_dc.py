@@ -8,6 +8,7 @@ NumPy/SciPy 只在拟合时导入，Matplotlib 只在绘图时导入，故无第
 
 import argparse
 import csv
+import hashlib
 import json
 import logging
 import math
@@ -17,7 +18,31 @@ from dataclasses import asdict, dataclass, fields, replace
 from itertools import pairwise
 from pathlib import Path
 
-from rram_model import ModelError, Parameters, State, operating_point, simulate_dc
+from rram_model import (
+    KB_EV,
+    ModelError,
+    Parameters,
+    State,
+    operating_point,
+    simulate_dc,
+)
+
+UNIFIED_DC_COORDINATE_NAMES = [
+    "log_sigma300_over_5e5",
+    "log_J0_over_1e13",
+    "hopping_voltage_v",
+    "initial_gap_nm",
+    "initial_diameter_nm",
+    "filament_max_nm",
+    "generation_ev",
+    "generation_alpha_nm",
+    "radial_shell_nm",
+    "radial_field_scale",
+    "release_ev",
+    "release_gamma",
+    "recombination_ev",
+    "log_Rth_over_1e5",
+]
 
 
 @dataclass
@@ -43,8 +68,14 @@ def load_csv(path, *, dynamic=False, dwell_s=None):
     with Path(path).open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         headers = reader.fieldnames or []
-        if not {"voltage_v", "current_a"}.issubset(headers):
-            raise ValueError(f"{path}: 缺少 voltage_v/current_a 列（单位 V/A）")
+        if {"voltage_v", "current_a"}.issubset(headers):
+            v_col, i_col = "voltage_v", "current_a"
+        elif {"terminal_v", "measured_a"}.issubset(headers):
+            v_col, i_col = "terminal_v", "measured_a"
+        else:
+            raise ValueError(
+                f"{path}: 缺少 voltage_v/current_a 或 terminal_v/measured_a 列（单位 V/A）"
+            )
         rows = list(reader)
     if not rows:
         raise ValueError(f"{path}: 数据为空")
@@ -57,7 +88,7 @@ def load_csv(path, *, dynamic=False, dwell_s=None):
     voltage, current, times = [], [], []
     for line, row in enumerate(rows, 2):
         try:
-            v, i = float(row["voltage_v"]), float(row["current_a"])
+            v, i = float(row[v_col]), float(row[i_col])
             t = (
                 float(row["time_s"])
                 if has_time
@@ -1092,6 +1123,517 @@ def create_demo(output_dir):
     return output / "static_config.json", output / "dynamic_config.json"
 
 
+def decode_dc_unified(values, reference, base_state):
+    """将 14 维 variable-cap 统一坐标映射为 DC 器件参数与初态。
+
+    与 LTP/LTD 统一参数化保持一致：sigma300 锚定环境温度有效电导率，
+    x0 初值与初始间隙一致（单周期首次扫描断裂记忆尺度）。
+    """
+    if len(values) != len(UNIFIED_DC_COORDINATE_NAMES):
+        raise ValueError(
+            f"统一 DC 坐标长度须为 {len(UNIFIED_DC_COORDINATE_NAMES)}，收到 {len(values)}"
+        )
+    (
+        log_sigma300,
+        log_j0,
+        hopping_voltage_v,
+        initial_gap_nm,
+        initial_diameter_nm,
+        filament_max_nm,
+        generation_ev,
+        generation_alpha_nm,
+        radial_shell_nm,
+        radial_field_scale,
+        release_ev,
+        release_gamma,
+        recombination_ev,
+        log_rth,
+    ) = (float(v) for v in values)
+    sigma300 = 5e5 * math.exp(log_sigma300)
+    sigma0 = sigma300 * math.exp(
+        -reference.conduction_ev / (KB_EV * reference.ambient_k)
+    )
+    params = replace(
+        reference,
+        conductivity_s_m=sigma0,
+        hopping_density_a_m2=1e13 * math.exp(log_j0),
+        hopping_voltage_v=hopping_voltage_v,
+        filament_max_m=filament_max_nm * 1e-9,
+        generation_ev=generation_ev,
+        generation_alpha_m=generation_alpha_nm * 1e-9,
+        radial_shell_m=radial_shell_nm * 1e-9,
+        radial_field_scale=radial_field_scale,
+        release_ev=release_ev,
+        release_gamma=release_gamma,
+        recombination_ev=recombination_ev,
+        thermal_k_w=1e5 * math.exp(log_rth),
+    )
+    x_m = initial_gap_nm * 1e-9
+    state = State(x_m=x_m, w_m=initial_diameter_nm * 1e-9, x0_m=x_m)
+    state.validate(params)
+    return params, state
+
+
+def load_dc_unified_config(path):
+    """加载并严格校验 14 维 variable-cap DC 统一校准配置。"""
+    config_path = Path(path).resolve()
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    if raw.get("schema_version") != 1:
+        raise ValueError("DC 统一配置 schema_version 须为 1")
+    if raw.get("coordinate_names") != UNIFIED_DC_COORDINATE_NAMES:
+        raise ValueError(
+            "DC 统一配置 coordinate_names 与 UNIFIED_DC_COORDINATE_NAMES 不一致"
+        )
+    ref = Parameters(**raw["reference_parameters"])
+    base_state = State(**raw.get("base_state", {}))
+    low = [float(v) for v in raw["lower"]]
+    high = [float(v) for v in raw["upper"]]
+    seed = [float(v) for v in raw["initial_coordinates"]]
+    n = len(UNIFIED_DC_COORDINATE_NAMES)
+    if not (len(low) == len(high) == len(seed) == n):
+        raise ValueError(f"lower/upper/initial_coordinates 长度均须为 {n}")
+    for name, lo, hi, val in zip(
+        UNIFIED_DC_COORDINATE_NAMES, low, high, seed, strict=True
+    ):
+        if not all(math.isfinite(x) for x in (lo, hi, val)):
+            raise ValueError(f"{name}: 边界与初值必须为有限数")
+        if not lo < hi:
+            raise ValueError(f"{name}: 下界必须小于上界")
+        if not lo <= val <= hi:
+            raise ValueError(f"{name}: 初值 {val} 超出边界 [{lo}, {hi}]")
+    # 校验初值可合法解码为物理参数和初态
+    decode_dc_unified(seed, ref, base_state)
+    return raw, ref, base_state
+
+
+def _resolve_dc_csv(source, config_path, input_dir=None):
+    src = Path(source)
+    if src.is_absolute():
+        return src
+    candidates = []
+    if input_dir is not None:
+        base = Path(input_dir)
+        candidates.extend([base / src, base / src.name])
+    candidates.extend(
+        [Path(config_path).resolve().parent / src, Path("data") / src.name]
+    )
+    for path in candidates:
+        if path.is_file():
+            return path.resolve()
+    raise ValueError(f"找不到 DC 输入数据文件: {source}")
+
+
+def _check_dc_convergence(checks):
+    """固定参数 4x/16x 数值细化门槛，独立于优化器收敛状态。"""
+    if not checks:
+        return False
+    for check in checks:
+        if check["compliance_label_changes"] != 0:
+            return False
+        if check["current_rms_change_a"] > 1e-6:
+            return False
+        if check["current_max_change_a"] > 1e-5:
+            return False
+        if check["x_max_change_m"] > 1e-11 or check["w_max_change_m"] > 1e-11:
+            return False
+        if check["temperature_max_change_k"] > 0.5:
+            return False
+    return True
+
+
+def _plot_dc_unified(output, dataset, points, states, params):
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise RuntimeError(
+            "绘图需要 Matplotlib；请 uv sync 或使用 --no-plot。CSV/JSON 已导出。"
+        ) from exc
+
+    t_ms = [tv * 1e3 for tv in dataset.time_s]
+    v_meas = dataset.voltage_v
+    i_meas = dataset.current_a
+    i_pred = [p.current_a for p in points]
+    err_ua = [(a - b) * 1e6 for a, b in zip(i_pred, i_meas, strict=True)]
+
+    # 1. 综合对比图：线性 I-V、对称对数 I-V、时域电流与逐点残差
+    fig, axes = plt.subplots(2, 2, figsize=(11.5, 7.6))
+    for ax in (axes[0, 0], axes[0, 1]):
+        ax.plot(v_meas, [i * 1e3 for i in i_meas], ".", ms=3.2, label="Measured")
+        ax.plot(v_meas, [i * 1e3 for i in i_pred], "-", lw=1.3, label="Model")
+        ax.set(xlabel="Terminal voltage (V)", ylabel="Current (mA)")
+        ax.grid(True, alpha=0.28)
+        ax.legend()
+    axes[0, 0].set_title(f"{dataset.name} — Linear I–V")
+    axes[0, 1].set_yscale("symlog", linthresh=1e-5)
+    axes[0, 1].set_title(f"{dataset.name} — Symlog I–V")
+
+    axes[1, 0].plot(t_ms, [i * 1e3 for i in i_meas], ".", ms=2.8, label="Measured")
+    axes[1, 0].plot(t_ms, [i * 1e3 for i in i_pred], "-", lw=1.2, label="Model")
+    axes[1, 0].set(
+        xlabel="Time (ms)",
+        ylabel="Current (mA)",
+        title="Time-Domain Current Trajectory",
+    )
+    axes[1, 0].grid(True, alpha=0.28)
+    axes[1, 0].legend()
+
+    axes[1, 1].plot(t_ms, err_ua, "-", lw=1.0, color="C3")
+    axes[1, 1].axhline(0.0, color="k", lw=0.8)
+    axes[1, 1].set(
+        xlabel="Time (ms)",
+        ylabel="Residual I_pred - I_meas (µA)",
+        title="Pointwise Current Residual",
+    )
+    axes[1, 1].grid(True, alpha=0.28)
+    fig.tight_layout()
+    fig.savefig(output / "comparison.png", dpi=160)
+    plt.close(fig)
+
+    # 2. 物理状态轨迹图：间隙 x/x0、细丝直径 w/w0、局部温度 T、偏压与电流
+    fig, axes = plt.subplots(4, 1, figsize=(8.2, 9.6), sharex=True)
+    axes[0].plot(t_ms, [s.x_m * 1e9 for s in states], label="Gap x (nm)")
+    axes[0].plot(t_ms, [s.x0_m * 1e9 for s in states], "--", label="History x0 (nm)")
+    axes[0].set_ylabel("Gap (nm)")
+    axes[0].set_title(f"{dataset.name} — Physical States (x, x0, w, w0, T)")
+    axes[0].legend()
+
+    axes[1].plot(t_ms, [s.w_m * 1e9 for s in states], label="Filament w (nm)")
+    axes[1].axhline(
+        params.filament_max_m * 1e9,
+        color="C3",
+        ls="--",
+        label=f"Cap w0 = {params.filament_max_m * 1e9:.2f} nm",
+    )
+    axes[1].set_ylabel("Diameter (nm)")
+    axes[1].legend()
+
+    axes[2].plot(
+        t_ms, [p.temperature_k for p in points], color="C1", label="Local T (K)"
+    )
+    axes[2].set_ylabel("T (K)")
+    axes[2].legend()
+
+    ax_v = axes[3]
+    ax_i = ax_v.twinx()
+    l1 = ax_v.plot(t_ms, v_meas, color="C0", lw=1.1, label="Terminal V (V)")
+    l2 = ax_i.plot(
+        t_ms, [i * 1e3 for i in i_pred], color="C2", lw=1.1, label="Model I (mA)"
+    )
+    ax_v.set_xlabel("Time (ms)")
+    ax_v.set_ylabel("Voltage (V)", color="C0")
+    ax_i.set_ylabel("Current (mA)", color="C2")
+    lines = l1 + l2
+    ax_v.legend(lines, [ln.get_label() for ln in lines], loc="upper right")
+
+    for ax in axes:
+        ax.grid(True, alpha=0.28)
+    fig.tight_layout()
+    fig.savefig(output / "states.png", dpi=160)
+    plt.close(fig)
+
+
+def fit_dc_unified(
+    config_path,
+    output_dir,
+    *,
+    input_dir=None,
+    max_nfev_override=None,
+    plot=True,
+):
+    """按固定统一配置执行 14 维 variable-cap DC I-V 校准、收敛检验与产物导出。"""
+    np, least_squares, _ = _dependencies()
+    raw, ref, base_state = load_dc_unified_config(config_path)
+    csv_path = _resolve_dc_csv(raw["source"], config_path, input_dir=input_dir)
+    voltage, current, times = load_csv(csv_path, dynamic=True)
+    name = raw.get("name", "Measured cycle 1")
+    compliance_a = raw.get("compliance_a", 1e-3)
+    compliance_mode = raw.get("compliance_mode", "set")
+    solver = dict(raw.get("solver", {"rtol": 1e-5, "atol_m": 1e-15}))
+    low = np.asarray(raw["lower"], dtype=float)
+    high = np.asarray(raw["upper"], dtype=float)
+    seed = np.asarray(raw["initial_coordinates"], dtype=float)
+    span = high - low
+
+    # 先基于初态构造占位数据集以校验残差块与全点覆盖
+    _, init_state = decode_dc_unified(seed, ref, base_state)
+    dataset = Dataset(
+        name=name,
+        voltage_v=voltage,
+        current_a=current,
+        time_s=times,
+        mode="dynamic",
+        state=init_state,
+        compliance_a=compliance_a,
+        compliance_mode=compliance_mode,
+    )
+    blocks = objective_blocks([dataset], {"residual_blocks": raw["residual_blocks"]})
+    covered = set()
+    for block in blocks:
+        covered.update(range(block["start"], block["stop"]))
+    if covered != set(range(len(current))):
+        raise ValueError("DC 统一配置的 residual_blocks 必须覆盖全部原始测点")
+
+    max_nfev = int(
+        max_nfev_override if max_nfev_override is not None else raw.get("max_nfev", 35)
+    )
+    step_fraction = float(raw.get("jacobian_step_fraction", 2e-4))
+    ftol = float(raw.get("ftol", 1e-5))
+    xtol = float(raw.get("xtol", 1e-5))
+    gtol = float(raw.get("gtol", 1e-8))
+    loss = raw.get("loss", "linear")
+    residual_evaluations = 0
+    total_residual_len = sum(b["stop"] - b["start"] for b in blocks)
+
+    def eval_residual(z):
+        nonlocal residual_evaluations
+        residual_evaluations += 1
+        params, state = decode_dc_unified(z, ref, base_state)
+        ds = replace(dataset, state=state)
+        try:
+            points, _ = predict(params, ds, solver)
+        except (ModelError, ValueError):
+            return np.full(total_residual_len, 1e3, dtype=float)
+        pred_i = [p.current_a for p in points]
+        out = []
+        for block in blocks:
+            s, e = block["start"], block["stop"]
+            out.extend(
+                residual_values(
+                    pred_i[s:e],
+                    current[s:e],
+                    scale_a=block["current_scale_a"],
+                    kind=block["residual"],
+                    weight=block["weight"],
+                )
+            )
+        return np.asarray(out, dtype=float)
+
+    def jacobian(z):
+        base_r = eval_residual(z)
+        cols = []
+        for k, step in enumerate(step_fraction * span):
+            shifted = z.copy()
+            if z[k] + step <= high[k]:
+                shifted[k] += step
+                cols.append((eval_residual(shifted) - base_r) / step)
+            else:
+                shifted[k] -= step
+                cols.append((base_r - eval_residual(shifted)) / step)
+        return np.column_stack(cols)
+
+    initial_residual = eval_residual(seed)
+    opt = least_squares(
+        eval_residual,
+        seed,
+        bounds=(low, high),
+        jac=jacobian,
+        x_scale="jac",
+        loss=loss,
+        ftol=ftol,
+        xtol=xtol,
+        gtol=gtol,
+        max_nfev=max_nfev,
+    )
+    final_params, final_state = decode_dc_unified(opt.x, ref, base_state)
+    final_dataset = replace(dataset, state=final_state)
+    points, states = predict(final_params, final_dataset, solver)
+    num_validation = validate_numerics(final_params, [final_dataset], solver)
+    checks = num_validation["datasets"][name]
+    convergence_pass = _check_dc_convergence(checks)
+
+    singular = np.linalg.svd(opt.jac, compute_uv=False)
+    threshold = (
+        (singular[0] * max(opt.jac.shape) * np.finfo(float).eps)
+        if len(singular)
+        else 0.0
+    )
+    rank = int(np.sum(singular > threshold))
+    condition = (
+        float(singular[0] / singular[-1])
+        if rank == len(UNIFIED_DC_COORDINATE_NAMES)
+        and len(singular)
+        and singular[-1] > threshold
+        else None
+    )
+    bound_hits = [
+        UNIFIED_DC_COORDINATE_NAMES[k]
+        for k, (val, lo, hi) in enumerate(zip(opt.x, low, high, strict=True))
+        if min(val - lo, hi - val) <= 0.01 * (hi - lo)
+    ]
+
+    # 汇总物理状态量与分区误差（额外包含 compliance_plateau 诊断窗）
+    diagnostic_blocks = list(blocks)
+    for extra in raw.get("diagnostic_blocks", []):
+        if extra["name"] not in {b["name"] for b in diagnostic_blocks}:
+            diagnostic_blocks.append(
+                {
+                    "name": extra["name"],
+                    "dataset": name,
+                    "start": int(extra["start"]),
+                    "stop": int(extra["stop"]),
+                    "residual": extra.get("residual", "linear"),
+                    "current_scale_a": float(extra.get("current_scale_a", 1e-3)),
+                    "weight": 1.0,
+                }
+            )
+
+    set_end_idx = max(
+        (idx for idx, vv in enumerate(voltage) if vv > 0), default=len(voltage) // 2
+    )
+    neg_peak_idx = min(range(len(voltage)), key=lambda idx: voltage[idx])
+    set_temps = [p.temperature_k for p in points[: set_end_idx + 1]]
+    reset_temps = [p.temperature_k for p in points[set_end_idx + 1 :]]
+    init_g_us = (
+        abs(points[1].current_a / voltage[1]) * 1e6
+        if len(voltage) > 1 and abs(voltage[1]) > 1e-9
+        else 0.0
+    )
+    lrs_g_samples = [
+        abs(points[k].current_a / voltage[k]) * 1e6
+        for k in range(168, min(250, len(voltage)))
+        if abs(voltage[k]) > 0.05
+    ]
+    final_g_samples = [
+        abs(points[k].current_a / voltage[k]) * 1e6
+        for k in range(max(0, len(voltage) - 10), len(voltage))
+        if abs(voltage[k]) > 0.02
+    ]
+    physics_summary = {
+        "w0_nm": float(final_params.filament_max_m * 1e9),
+        "initial_x_nm": float(final_state.x_m * 1e9),
+        "initial_x0_nm": float(final_state.x0_m * 1e9),
+        "initial_w_nm": float(final_state.w_m * 1e9),
+        "lrs_w_nm": float(states[set_end_idx].w_m * 1e9),
+        "reset_peak_x_nm": float(states[neg_peak_idx].x_m * 1e9),
+        "final_x_nm": float(states[-1].x_m * 1e9),
+        "final_x0_nm": float(states[-1].x0_m * 1e9),
+        "final_w_nm": float(states[-1].w_m * 1e9),
+        "max_temperature_k": float(max(p.temperature_k for p in points)),
+        "set_max_temperature_k": float(max(set_temps)),
+        "reset_max_temperature_k": float(max(reset_temps)) if reset_temps else 300.0,
+        "initial_hrs_conductance_us": float(init_g_us),
+        "lrs_conductance_us": float(sum(lrs_g_samples) / len(lrs_g_samples))
+        if lrs_g_samples
+        else 0.0,
+        "final_hrs_conductance_us": float(sum(final_g_samples) / len(final_g_samples))
+        if final_g_samples
+        else 0.0,
+        "compliance_points": int(sum(1 for p in points if p.limited)),
+    }
+
+    report = {
+        "mode": "unified_variable_cap",
+        "success": bool(opt.success),
+        "status": int(opt.status),
+        "message": str(opt.message),
+        "nfev": int(opt.nfev),
+        "residual_evaluations": residual_evaluations,
+        "parameter_names": list(UNIFIED_DC_COORDINATE_NAMES),
+        "initial_coordinates": seed.tolist(),
+        "final_coordinates": opt.x.tolist(),
+        "lower": low.tolist(),
+        "upper": high.tolist(),
+        "objective_blocks": diagnostic_blocks,
+        "initial_squared_residual": float(initial_residual @ initial_residual),
+        "final_squared_residual": float(opt.fun @ opt.fun),
+        "cost": float(opt.cost),
+        "optimality": float(opt.optimality),
+        "jacobian_rank": rank,
+        "jacobian_condition": condition,
+        "jacobian_step_fraction": step_fraction,
+        "bound_hits": bound_hits,
+        "physics_summary": physics_summary,
+        "numerical_checks": checks,
+        "convergence_pass": convergence_pass,
+        "parameters": asdict(final_params),
+        "initial_state": asdict(final_state),
+        "note": "局部 Jacobian 诊断不证明全局唯一可辨识；数值收敛以固定参数 4x/16x 细化检验为准。",
+    }
+
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    summary = export_results(
+        output, final_params, [final_dataset], solver, report, plot=False
+    )
+    if plot:
+        _plot_dc_unified(output, final_dataset, points, states, final_params)
+
+    audit = {
+        "source": str(csv_path),
+        "sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+        "rows": len(current),
+        "positive_voltage_points": sum(1 for vv in voltage if vv > 0),
+        "negative_voltage_points": sum(1 for vv in voltage if vv < 0),
+        "negative_voltage_negative_current": sum(
+            1 for vv, ii in zip(voltage, current, strict=True) if vv < 0 and ii < 0
+        ),
+        "compliance_a": compliance_a,
+        "compliance_mode": compliance_mode,
+    }
+    _write_json(output / "audit.json", audit)
+    _write_json(output / "initial_state.json", asdict(final_state))
+    _write_json(output / "fit_config.json", raw)
+    _write_json(output / "numerical_validation.json", num_validation)
+
+    replay_config = {
+        "description": raw.get(
+            "description", "Unified 14D variable-cap DC calibration replay config."
+        ),
+        "parameters": asdict(final_params),
+        "datasets": [
+            {
+                "name": name,
+                "path": str(csv_path),
+                "mode": "dynamic",
+                "state": asdict(final_state),
+                "compliance_a": compliance_a,
+                "compliance_mode": compliance_mode,
+            }
+        ],
+        "solver": solver,
+    }
+    _write_json(output / "config_used.json", replay_config)
+
+    ds_stats = summary["datasets"][name]
+    regions = ds_stats.get("regions", {})
+    lines = [
+        "# DC I–V 统一配置（`variable-cap`）校准汇总",
+        "",
+        f"- 源数据：`{csv_path.name}`（`{len(current)}` 点，SHA-256 `{audit['sha256'][:16]}...`）",
+        f"- 全周期 RMSE：**`{ds_stats['rmse_a'] * 1e6:.2f} µA`**，最大绝对误差：**`{ds_stats['max_abs_error_a'] * 1e6:.2f} µA`**，`asinh(1 µA)` RMSE：**`{regions.get('full_cycle', {}).get('asinh_rmse_1ua', 0.0):.4f}`**",
+        f"- 数值细化收敛（4× / 16×）：**`{'通过' if convergence_pass else '未通过'}`**（16× 电流 RMS 变化 `{checks[-1]['current_rms_change_a'] * 1e6:.5f} µA`，限流标记变化 `{checks[-1]['compliance_label_changes']}`）",
+        f"- 触边参数（1% 范围）：`{', '.join(bound_hits) if bound_hits else '无'}`",
+        "",
+        "## 分区误差",
+        "",
+        "| 区域 | 行区间 | 点数 | 线性 RMSE (µA) | 均值偏差 (µA) | `asinh(1 µA)` RMSE |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for rname, rstat in regions.items():
+        lines.append(
+            f"| `{rname}` | `[{rstat['start']}, {rstat['stop']})` | {rstat['n']} | "
+            f"{rstat['rmse_a'] * 1e6:.2f} | {rstat['bias_a'] * 1e6:+.2f} | "
+            f"{rstat['asinh_rmse_1ua']:.4f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## 物理状态汇总",
+            "",
+            f"- 残余细丝直径上限 $w_0$：`{physics_summary['w0_nm']:.2f} nm`",
+            f"- 绝缘间隙 $x$（初 → LRS → −1.5 V 峰 → 终）：`{physics_summary['initial_x_nm']:.3f} → 0.000 → {physics_summary['reset_peak_x_nm']:.3f} → {physics_summary['final_x_nm']:.3f} nm`",
+            f"- 有效细丝直径 $w$（初 → LRS → 终）：`{physics_summary['initial_w_nm']:.2f} → {physics_summary['lrs_w_nm']:.2f} → {physics_summary['final_w_nm']:.2f} nm`",
+            f"- 局部峰温 $T_{{\\max}}$：`{physics_summary['max_temperature_k']:.1f} K`（SET `{physics_summary['set_max_temperature_k']:.1f} K` / RESET `{physics_summary['reset_max_temperature_k']:.1f} K`）",
+            f"- 有效热阻 $R_{{\\text{{th}}}}$：`{final_params.thermal_k_w:.0f} K/W`，非线性尺度 $V_T$：`{final_params.hopping_voltage_v:.3f} V`",
+        ]
+    )
+    (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return final_params, summary
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1100,6 +1642,14 @@ def main(argv=None):
         child.add_argument("config", type=Path)
         child.add_argument("--output", type=Path, required=True)
         child.add_argument("--no-plot", action="store_true")
+    unified = sub.add_parser(
+        "unified", help="按固定统一配置执行 14 维 variable-cap DC 校准"
+    )
+    unified.add_argument("--joint-config", type=Path, required=True)
+    unified.add_argument("--input", type=Path, default=None)
+    unified.add_argument("--output", type=Path, required=True)
+    unified.add_argument("--max-nfev", type=int, default=None)
+    unified.add_argument("--no-plot", action="store_true")
     demo = sub.add_parser("demo", help="生成合成数据；--fit 顺序进行传导和动力学校准")
     demo.add_argument("--output", type=Path, default=Path("outputs/demo"))
     demo.add_argument("--fit", action="store_true")
@@ -1107,6 +1657,20 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
+        if args.command == "unified":
+            repo_tmp = (Path(__file__).resolve().parent / "tmp").resolve()
+            if not args.output.resolve().is_relative_to(repo_tmp):
+                raise ValueError("unified 候选输出必须位于仓库 tmp/ 下")
+            _, report = fit_dc_unified(
+                args.joint_config,
+                args.output,
+                input_dir=args.input,
+                max_nfev_override=args.max_nfev,
+                plot=not args.no_plot,
+            )
+            print(f"结果已导出：{args.output}")
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report["convergence_pass"] else 2
         if args.command == "demo":
             static, dynamic = create_demo(args.output)
             print(f"合成数据/配置已生成：{args.output}")

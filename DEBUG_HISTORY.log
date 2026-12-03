@@ -431,3 +431,45 @@ READ 平台门槛在 1/2/5/10 ns 四组通过，20/100/200 ns 三组未通过；
 - 将最终配方固化入 `configs/ltp_ltd_unified.json`，单命令 `fit_ltp.py --joint-config configs/ltp_ltd_unified.json --input data --output tmp/ltp_unified_2026-12-02` 完整复现两组：`100 ns` 同步提升至 `clean_nRMSE = 10.50%`、`med_rel = 5.93%`（零触边、`max_ratio = 0.191`）；`1 ns` 逐位复现 `clean_nRMSE = 3.05%`、`med_rel = 2.82%`（`max_ratio = 0.217`）。
 - 按用户要求将本轮两组结果采纳归档至 `output/ltp_ltd/`（省略冗余 420 MB `prepared.csv` 副本，新增 `output/ltp_ltd/accepted_manifest.json` 登记数据/配置/代码 SHA-256 与物理状态指标），增量更新 `README.md` 与 `DEBUG_HISTORY.log`，并清理 `tmp/` 下全部 6 个 LTP/LTD 试错目录（释放约 4.5 GB，保留 `tmp/dc-signed-IB6kHo/` DC 参考候选）。
 - 复盘两阶段（Pulse + LTP/LTD）成功经验：不轻易修改核心物理方程，优先通过波形/轨迹物理机理定位假解根因（读扰动假 SET、热阻复合过弯、亚原子分段角点）→ 设计与视觉形态一致的反抵消目标函数 → 沿物理控速流形做低成本前向网格筛盆地 → 有界局部精修 → 固定参数减半步长/容差收敛校验 → 统一 JSON 配置与 SHA-256 清单归档。
+
+
+## 2026-12-02：DC cycle 1 统一 14 维 `variable-cap` 校准优化
+
+### 1. 旧基线物理瓶颈诊断（`tmp/dc-signed-IB6kHo/`）
+
+- 对 `data/dc_iv_cycle1.csv`（404 点，SHA-256 `d64ad2c2449ac4ca...`，表头 `time_s,terminal_v,measured_a`）的独立物理分解确认：
+  - 正偏 HRS `[1, 44)` 与负偏返回 HRS `[303, 403)` 的实测 hopping 非线性电压尺度高度一致（分别为 `V_T = 0.540 V` 与 `0.570 V`，零偏电导 `23.48 µS` 与 `46.84 µS`，比值 `2.00`）；
+  - 未限流正/负 LRS `[168, 250)` 均呈近似平坦欧姆直线（`G = 1331.8 / 1328.2 µS`，线性 RMSE 仅 `3.6–4.0 µA`），而原始数据中限流区 `[44, 168)` 的记录端压在 `1 mA` 下由 `0.809 V` 降至 `0.6775 V`（表观电导升至 `1476 µS`），对单调欧姆/正 `E_AC` 金属模型构成约 `28.5 µA` 的 `[44, 252)` 联合 RMSE 物理下界；
+  - 负偏 RESET `[254, 304)` 实测序列存在约 `39.1 µA`（5 点局部中位窗）随机台阶抖动。
+- 旧基线（`tmp/dc-signed-IB6kHo/`，全周期 RMSE `54.08 µA`、最大误差 `346.6 µA`、`asinh = 0.2383`）存在四项根因：
+  1. 过度冻结 `thermal_k_w = 5000 K/W`（温升仅 `3.5 K`）、`radial_field_scale = 1.0`、`filament_max_m = 5 nm` 及 RESET 的 `release_ev / hopping_ev / hopping_alpha_m`，导致 SET 阈值偏缓（`0.86 V` 提前闭合至 `101.3 µA`、`0.88 V` 仅达 `0.653 mA` 未入限流），联合阶段为补救 SET 欠幅被迫拉高电导率 `+12%` 破坏返回 LRS（`69.83 µA`）；
+  2. RESET 在 `-1.50 V` 时间隙仅增至 `0.285 nm` 且在返回段继续漂移至 `0.553 nm`，迫使优化器将 `hopping_voltage_v` 顶至 `1.20 V` 上界以压低 `-1.50 V` 电流，同时损坏正/负两段 HRS 曲率（返回 HRS `30.85 µA`, `asinh = 0.3854`）；
+  3. 仅设置 5 个旧残差块（缺少独立的返回 HRS `asinh` 块且把限流末端混入 `return_lrs`），且 `fit_dc.py` 不直接识别 `terminal_v,measured_a` 表头。
+
+### 2. 代码升级与物理盆地筛选
+
+- 不修改 `rram_model.py` 方程；在 `fit_dc.py` 中：
+  1. 扩展 `load_csv()` 同时兼容 `voltage_v/current_a` 与原始 DC 表头 `terminal_v/measured_a`；
+  2. 新增 `unified` 子命令（`fit_dc_unified`、`decode_dc_unified`、`load_dc_unified_config`），复用与 LTP/LTD 完全一致的 14 维 `variable-cap` 统一坐标与边界跨度缩放 Jacobian，强制候选输出位于 `tmp/`，自动导出 `audit.json`、`states.png`、4 子图 `comparison.png`、`summary.md`、`config_used.json` 并执行固定参数 4×/16× 数值收敛检验；
+  3. 固化 6 分区反抵消形状目标（`full_cycle`、`positive_hrs`、`set_transition`、`unclamped_lrs`、`reset_transition`、`return_hrs`，另报告 `compliance_plateau` 诊断指标）于 `configs/dc_cycle1_unified.json`。
+- 多热阻与初始间隙尺度筛选表明：
+  - 将 `conduction_ev` 置为 `0.0 eV` 消除高温限流区约 `11%` 的金属电导衰减；
+  - 将初始间隙取在 `x_init ≈ 1.60 nm`（配合 `J_0` 保持正偏 HRS 电导 `23.5 µS`），使 RESET 跨越亚原子接触点 `a = 0.25 nm` 的位置前移至陡降区附近，热阻自然落回 Huang 2013 表 I 量级（`R_th = 5.37×10⁵ K/W`，`T_max = 660.9 K`），SET 阈值居中于 `[0.86, 0.88] V` 安全窗以消除步长敏感性。
+
+### 3. 单命令复现对比（`tmp/dc-unified-candidate/`）
+
+复现命令：`uv run python fit_dc.py unified --joint-config configs/dc_cycle1_unified.json --input data --output tmp/dc-unified-candidate`
+
+| 同测点区域 | 行区间 | 旧基线 (`tmp/dc-signed-IB6kHo`) | 统一 14 维候选 (`tmp/dc-unified-candidate`) |
+|---|---|---:|---:|
+| 全周期 `full_cycle` | `[0, 404)` | `54.08 µA` (max `346.6`, `asinh 0.2383`) | **`35.48 µA`** (max **`163.0`**, `asinh` **`0.1012`**) |
+| 正偏 HRS `positive_hrs` | `[0, 44)` | `10.87 µA` (`asinh 0.2100`) | **`0.54 µA`** (`asinh` **`0.0480`**) |
+| SET 过渡 `set_transition` | `[35, 55)` | `123.28 µA` | **`0.56 µA`** (`0.86 V: 30.0 µA`, `0.88 V: 1.000 mA`) |
+| 限流平台 `compliance_plateau` | `[44, 168)` | `44.73 µA` | **`27.26 µA`** |
+| 未限流 LRS `unclamped_lrs` | `[168, 250)` | `69.83 µA` | **`29.08 µA`** |
+| RESET 过渡 `reset_transition` | `[250, 304)` | `89.58 µA` | **`79.99 µA`** (均值偏差 `-2.28 µA`) |
+| 返回 HRS `return_hrs` | `[304, 404)` | `30.85 µA` (`asinh 0.3854`) | **`3.94 µA`** (`asinh` **`0.0986`**) |
+| 触边参数（1% 范围） | — | `hopping_voltage_v` | **`无`** |
+
+- 物理状态与验证：`w_0 = 5.80 nm`、`w: 0.80 → 5.80 nm`、`x: 1.602 → 0.000 → 1.263 → 1.313 nm`（返回段稳定冻结）、`V_T = 0.536 V`；固定参数 4×/16× 细化电流 RMS 变化为 `4.07×10⁻¹⁰ / 4.48×10⁻¹¹ A`、限流标记变化 `0`、`config_used.json` 经 `fit_dc.py simulate` 重放 404 点最大差 `0.000e+00 A`。
+- **用户采纳归档（2026-12-02）**：按用户要求采纳本版 DC 拟合，原样归档至本地已采纳目录 `output/dc/`（与 `output/pulse/`、`output/ltp_ltd/` 及 `.gitignore` 规则一致，不创建未忽略的 `outputs/`），新增 `output/dc/accepted_manifest.json` 登记源 CSV、统一配置与代码 SHA-256、分区误差、物理状态与收敛结果，验证 `output/dc/config_used.json` 404 点重放最大差 `0.0 A` 并清理 `tmp/dc-unified-candidate/`。同步精简 `README.md`（补充“如何操作”单命令复现章节、仅保留 what），将三类实验的校准方法学与成功经验合并入 `MODEL_NOTES.md` 第 5 节。
